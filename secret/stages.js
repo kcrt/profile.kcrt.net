@@ -146,7 +146,7 @@ export const STAGES = [
 		// 【炎症を出す確率】: sometimes it sets off inflammation (a fire) next to it instead.
 		// 【菌の上限】: they keep growing all through the stage, but stop while this many are on the skin,
 		// so they can never get out of hand.
-		multiplying: { cause: "staph", intervalSeconds: 4, maxPerWave: 6, maxAlive: 30, inflameChance: 0.35 },
+		multiplying: { cause: "staph", intervalSeconds: 5, maxPerWave: 6, maxAlive: 30, inflameChance: 0.35 },
 		itemLooks: { beam: { label: "あらったら すぐ ぬる！" } },
 		theme: { background: "radial-gradient(ellipse at 50% 30%, rgba(14, 58, 88, .88), rgba(3, 12, 22, .94))", panel: 0x14405c, scenery: 0xe8b896, cell: 0x8fe0ff },
 		tempo: 124,
