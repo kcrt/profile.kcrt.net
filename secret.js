@@ -2,8 +2,8 @@
 "use strict";
 
 // Clicking the profile photo 10 times in a row (with less than 2 seconds between clicks)
-// loads and starts the hidden side-scrolling breakout game. The photo grows with every click, then glows
-// while a loading bar shows the download / startup progress.
+// loads and starts the hidden breakout game about atopic dermatitis care.
+// The photo grows with every click, then glows while a loading bar shows the download / startup progress.
 // As a hint, the photo gives a little heartbeat every 10–30 seconds.
 // Once a game controller shows up (browsers reveal one only after a button press on this page),
 // the photo glows instead, and any controller button counts as a click.
@@ -18,11 +18,11 @@
 	// Content-Length values, which can't be compared with the decompressed bytes we receive.
 	// Update them when secret/three/ is re-vendored (the game files are rough estimates).
 	const GAME_FILES = [
-		{ url: "./secret/breakout.js", bytes: 94000 },
-		{ url: "./secret/breakout.css", bytes: 6500 },
-		{ url: "./secret/stages.js", bytes: 7000 },
-		{ url: "./secret/sound.js", bytes: 13500 },
-		{ url: "./secret/icon-textures.js", bytes: 2200 },
+		{ url: "./secret/breakout.js", bytes: 110000 },
+		{ url: "./secret/breakout.css", bytes: 5700 },
+		{ url: "./secret/stages.js", bytes: 8800 },
+		{ url: "./secret/sound.js", bytes: 14400 },
+		{ url: "./secret/drawings.js", bytes: 9000 },
 		{ url: "./secret/gamepad.js", bytes: 2000 },
 		{ url: "./secret/three/build/three.webgpu.js", bytes: 1350894 },
 		{ url: "./secret/three/build/three.core.js", bytes: 1474799 },
