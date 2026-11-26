@@ -54,6 +54,9 @@ const BUBBLE_BOB_SPEED = 1.6;
 const ITEM_RADIUS = 0.42;
 const ITEM_FALL_SPEED = 3.2;
 const RANDOM_DROP_CHANCE = 0.1;
+// Bricks that appear during play (more germs, relit fires) drop items less often: they keep coming,
+// so a lower chance keeps them from becoming an item farm, but they still help when the germs pile up.
+const SPAWNED_DROP_CHANCE = 0.05;
 const WIDE_DURATION = 12;
 const WIDE_FACTOR = 1.6;
 const GUARD_DURATION = 20;
@@ -2058,7 +2061,7 @@ class BreakoutGame {
 			} else {
 				this.spawnShards(brick.mesh.position, brick.color, SHARDS_PER_BRICK, 7);
 				this.sound.brick(this.combo);
-				if (!brick.isSpawned && Math.random() < RANDOM_DROP_CHANCE) {
+				if (Math.random() < (brick.isSpawned ? SPAWNED_DROP_CHANCE : RANDOM_DROP_CHANCE)) {
 					this.spawnItem(this.randomItem(), brick.mesh.position);
 				}
 				this.leaveHiddenFire(brick, isThick);
