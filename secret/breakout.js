@@ -383,7 +383,6 @@ class BreakoutGame {
 
 		this.embers = [];
 		this.multiplyTimer = 0;
-		this.multipliedCount = 0;
 		/** Lessons already explained by a toast in this run (each one is told once). */
 		this.toldLessons = new Set();
 
@@ -689,7 +688,6 @@ class BreakoutGame {
 
 		this.clearEmbers();
 		this.multiplyTimer = 0;
-		this.multipliedCount = 0;
 
 		this.createBackdrop();
 		this.createDeadline();
@@ -2188,12 +2186,13 @@ class BreakoutGame {
 	}
 
 	/**
-	 * Germs left alone spread into a free neighbouring cell every few seconds (on screen only, capped):
-	 * usually as another germ, sometimes as inflammation (a fire) next to them.
+	 * Germs left alone spread into a free neighbouring cell every few seconds (on screen only):
+	 * usually as another germ, sometimes as inflammation (a fire) next to them. They keep spreading
+	 * all through the stage, but not while `maxAlive` germs are already on the skin.
 	 */
 	updateMultiplying(deltaTime) {
 		const rule = this.stage.multiplying;
-		if (!rule || this.state !== "playing" || this.multipliedCount >= rule.maxTotal) {
+		if (!rule || this.state !== "playing") {
 			return;
 		}
 		this.multiplyTimer += deltaTime;
@@ -2201,12 +2200,12 @@ class BreakoutGame {
 			return;
 		}
 		this.multiplyTimer = 0;
-		const parents = this.bricks
-			.filter((brick) => brick.alive && brick.cause === rule.cause && Math.abs(brick.x - this.cameraX) < this.halfViewWidth - 0.5)
-			.sort(() => Math.random() - 0.5);
+		const germs = this.bricks.filter((brick) => brick.alive && brick.cause === rule.cause);
+		let germCount = germs.length;
+		const parents = germs.filter((brick) => Math.abs(brick.x - this.cameraX) < this.halfViewWidth - 0.5).sort(() => Math.random() - 0.5);
 		let spawnedThisWave = 0;
 		for (const parent of parents) {
-			if (spawnedThisWave >= rule.maxPerWave || this.multipliedCount >= rule.maxTotal) {
+			if (spawnedThisWave >= rule.maxPerWave || germCount >= rule.maxAlive) {
 				break;
 			}
 			const cell = this.findFreeNeighbour(parent);
@@ -2217,7 +2216,9 @@ class BreakoutGame {
 			const child = this.createBrick({ kind: "cause", cause: isInflammation ? "fire" : rule.cause, isSpawned: true, ...cell });
 			this.bricks.push(child);
 			spawnedThisWave += 1;
-			this.multipliedCount += 1;
+			if (!isInflammation) {
+				germCount += 1;
+			}
 			this.spawnShards(child.mesh.position, child.color, 8, 3);
 			this.showScorePopup(child.mesh.position, 0, { label: isInflammation ? "えんしょう！" : "ふえた！" });
 			if (isInflammation) {

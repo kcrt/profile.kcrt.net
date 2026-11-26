@@ -70,7 +70,7 @@ export const PLAYABLE_ROWS = { top: 2, bottom: 6 };
  *   causes: CauseType[],
  *   armored?: { cause: CauseType, firstHit: string, broken: string },
  *   hiddenFire?: { chance: number, relightSeconds: number },
- *   multiplying?: { cause: CauseType, intervalSeconds: number, maxPerWave: number, maxTotal: number, inflameChance: number },
+ *   multiplying?: { cause: CauseType, intervalSeconds: number, maxPerWave: number, maxAlive: number, inflameChance: number },
  *   boss?: { hitPoints: number, itemIntervalSeconds: [number, number] },
  *   itemTypes?: ItemType[],
  *   itemLooks?: Partial<Record<ItemType, Partial<ItemLook>>>,
@@ -144,7 +144,9 @@ export const STAGES = [
 		armored: { cause: "staph", firstHit: "しわを のばして…", broken: "しわの おくまで！" },
 		// 【ぶんれつ間隔】: Staphylococcus aureus grows the longer it is left (Q15), and
 		// 【炎症を出す確率】: sometimes it sets off inflammation (a fire) next to it instead.
-		multiplying: { cause: "staph", intervalSeconds: 4, maxPerWave: 3, maxTotal: 24, inflameChance: 0.35 },
+		// 【菌の上限】: they keep growing all through the stage, but stop while this many are on the skin,
+		// so they can never get out of hand.
+		multiplying: { cause: "staph", intervalSeconds: 4, maxPerWave: 6, maxAlive: 30, inflameChance: 0.35 },
 		itemLooks: { beam: { label: "あらったら すぐ ぬる！" } },
 		theme: { background: "radial-gradient(ellipse at 50% 30%, rgba(14, 58, 88, .88), rgba(3, 12, 22, .94))", panel: 0x14405c, scenery: 0xe8b896, cell: 0x8fe0ff },
 		tempo: 124,
