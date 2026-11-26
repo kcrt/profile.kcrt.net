@@ -31,6 +31,9 @@ const BALL_MAX_SPEED = 19;
 const MAX_BOUNCE_ANGLE = THREE.MathUtils.degToRad(55);
 const PADDLE_VELOCITY_TRANSFER = 0.2;
 const GHOST_AFTER_SECONDS = 8; // a ball stuck among the bricks passes through them after this
+// 【壊している間の猶予】: a ball that is still breaking bricks (coins keep coming) isn't stuck,
+// so every break leaves it at least this long before it would start passing through.
+const GHOST_DELAY_AFTER_BREAK = 4;
 const BALL_LOST_Y = VIEW_BOTTOM_Y - 1;
 const MAX_BALLS = 6;
 
@@ -164,6 +167,7 @@ const DUST_COUNT = 140;
 const DUST_HALF_RANGE_X = 20;
 const BALL_PICTURE_WOBBLE = 0.35; // the picture inside the ball rocks instead of spinning, so it stays readable
 const BALL_PICTURE_BRIGHTNESS = 0.62;
+const BALL_RENDER_ORDER = 30; // after bricks, shards and coins
 const BACKGROUND_CELLS_PER_UNIT = 0.35;
 
 const CAMERA_FOV = 42;
@@ -253,6 +257,25 @@ const createEmojiTexture = (emoji) =>
 	});
 
 /** The vacuum's reach: a dashed circle with arrows pointing in. It turns slowly, like a whirl. */
+/**
+ * An outline around the ball: dark outside, bright inside, so it reads on bright and dark
+ * backgrounds alike and stands out among the (bright, additive) effects.
+ */
+const createBallOutlineTexture = () =>
+	createCanvasTexture(256, (context, size) => {
+		const center = size / 2;
+		context.lineWidth = size * 0.07;
+		context.strokeStyle = "rgba(15, 10, 25, .85)";
+		context.beginPath();
+		context.arc(center, center, size * 0.44, 0, Math.PI * 2);
+		context.stroke();
+		context.lineWidth = size * 0.035;
+		context.strokeStyle = "rgba(255, 255, 255, .95)";
+		context.beginPath();
+		context.arc(center, center, size * 0.385, 0, Math.PI * 2);
+		context.stroke();
+	});
+
 const createSuctionTexture = () =>
 	createCanvasTexture(256, (context, size) => {
 		const center = size / 2;
@@ -360,7 +383,6 @@ class BreakoutGame {
 
 		this.embers = [];
 		this.multiplyTimer = 0;
-		this.multipliedCount = 0;
 		/** Lessons already explained by a toast in this run (each one is told once). */
 		this.toldLessons = new Set();
 
@@ -598,6 +620,8 @@ class BreakoutGame {
 		this.scene.add(this.ballLight);
 
 		this.glowTexture = createGlowTexture();
+		// Drawn over everything (no depth test, late render order): the ball is never hidden by effects.
+		this.ballOutlineMaterial = new THREE.SpriteMaterial({ map: createBallOutlineTexture(), transparent: true, depthTest: false, depthWrite: false });
 		this.suctionMaterial = new THREE.SpriteMaterial({ map: createSuctionTexture(), transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false });
 		this.ballShellGeometry = new THREE.SphereGeometry(BALL_RADIUS, 48, 32);
 		this.trailGeometry = new THREE.SphereGeometry(BALL_RADIUS, 16, 12);
@@ -664,7 +688,6 @@ class BreakoutGame {
 
 		this.clearEmbers();
 		this.multiplyTimer = 0;
-		this.multipliedCount = 0;
 
 		this.createBackdrop();
 		this.createDeadline();
@@ -1097,7 +1120,8 @@ class BreakoutGame {
 	createShards() {
 		this.shardMesh = new THREE.InstancedMesh(
 			new THREE.TetrahedronGeometry(0.16),
-			new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+			// A little below full strength, so a burst of shards doesn't swallow the ball.
+			new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false }),
 			SHARD_POOL_SIZE,
 		);
 		this.shardMesh.frustumCulled = false;
@@ -1162,7 +1186,11 @@ class BreakoutGame {
 		// Dimmed a little and the glow kept soft, so the bloom doesn't wash the picture out.
 		const photoSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.ballTexture, color: new THREE.Color(BALL_PICTURE_BRIGHTNESS, BALL_PICTURE_BRIGHTNESS, BALL_PICTURE_BRIGHTNESS), transparent: true }));
 		photoSprite.scale.setScalar(BALL_RADIUS * 2.2);
-		photoSprite.renderOrder = 1;
+		photoSprite.material.depthTest = false;
+		photoSprite.renderOrder = BALL_RENDER_ORDER + 1;
+		const outline = new THREE.Sprite(this.ballOutlineMaterial);
+		outline.scale.setScalar(BALL_RADIUS * 2.3);
+		outline.renderOrder = BALL_RENDER_ORDER;
 
 		const shell = new THREE.Mesh(
 			this.ballShellGeometry,
@@ -1197,7 +1225,7 @@ class BreakoutGame {
 		suction.scale.setScalar(SUCTION_RADIUS * 2);
 		suction.visible = this.stage.boss !== undefined;
 
-		group.add(glow, photoSprite, shell, suction);
+		group.add(glow, photoSprite, shell, suction, outline);
 		this.scene.add(group);
 
 		const trail = Array.from({ length: TRAIL_LENGTH }, (_, index) => {
@@ -1941,6 +1969,9 @@ class BreakoutGame {
 				velocity.y = directionY * Math.abs(velocity.y);
 				position.y += directionY * overlapY;
 			}
+			if (brick.isBreakable) {
+				ball.airTime = Math.min(ball.airTime, GHOST_AFTER_SECONDS - GHOST_DELAY_AFTER_BREAK);
+			}
 			this.hitBrick(brick, ball.color);
 			return;
 		}
@@ -2155,12 +2186,13 @@ class BreakoutGame {
 	}
 
 	/**
-	 * Germs left alone spread into a free neighbouring cell every few seconds (on screen only, capped):
-	 * usually as another germ, sometimes as inflammation (a fire) next to them.
+	 * Germs left alone spread into a free neighbouring cell every few seconds (on screen only):
+	 * usually as another germ, sometimes as inflammation (a fire) next to them. They keep spreading
+	 * all through the stage, but not while `maxAlive` germs are already on the skin.
 	 */
 	updateMultiplying(deltaTime) {
 		const rule = this.stage.multiplying;
-		if (!rule || this.state !== "playing" || this.multipliedCount >= rule.maxTotal) {
+		if (!rule || this.state !== "playing") {
 			return;
 		}
 		this.multiplyTimer += deltaTime;
@@ -2168,12 +2200,12 @@ class BreakoutGame {
 			return;
 		}
 		this.multiplyTimer = 0;
-		const parents = this.bricks
-			.filter((brick) => brick.alive && brick.cause === rule.cause && Math.abs(brick.x - this.cameraX) < this.halfViewWidth - 0.5)
-			.sort(() => Math.random() - 0.5);
+		const germs = this.bricks.filter((brick) => brick.alive && brick.cause === rule.cause);
+		let germCount = germs.length;
+		const parents = germs.filter((brick) => Math.abs(brick.x - this.cameraX) < this.halfViewWidth - 0.5).sort(() => Math.random() - 0.5);
 		let spawnedThisWave = 0;
 		for (const parent of parents) {
-			if (spawnedThisWave >= rule.maxPerWave || this.multipliedCount >= rule.maxTotal) {
+			if (spawnedThisWave >= rule.maxPerWave || germCount >= rule.maxAlive) {
 				break;
 			}
 			const cell = this.findFreeNeighbour(parent);
@@ -2184,7 +2216,9 @@ class BreakoutGame {
 			const child = this.createBrick({ kind: "cause", cause: isInflammation ? "fire" : rule.cause, isSpawned: true, ...cell });
 			this.bricks.push(child);
 			spawnedThisWave += 1;
-			this.multipliedCount += 1;
+			if (!isInflammation) {
+				germCount += 1;
+			}
 			this.spawnShards(child.mesh.position, child.color, 8, 3);
 			this.showScorePopup(child.mesh.position, 0, { label: isInflammation ? "えんしょう！" : "ふえた！" });
 			if (isInflammation) {
@@ -2998,6 +3032,7 @@ class BreakoutGame {
 			this.beamMaterial,
 			this.minionMaterial,
 			this.suctionMaterial,
+			this.ballOutlineMaterial,
 			this.bubbleGeometry,
 			this.brickIconGeometry,
 		]) {
