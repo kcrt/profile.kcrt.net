@@ -31,6 +31,9 @@ const BALL_MAX_SPEED = 19;
 const MAX_BOUNCE_ANGLE = THREE.MathUtils.degToRad(55);
 const PADDLE_VELOCITY_TRANSFER = 0.2;
 const GHOST_AFTER_SECONDS = 8; // a ball stuck among the bricks passes through them after this
+// 【壊している間の猶予】: a ball that is still breaking bricks (coins keep coming) isn't stuck,
+// so every break leaves it at least this long before it would start passing through.
+const GHOST_DELAY_AFTER_BREAK = 4;
 const BALL_LOST_Y = VIEW_BOTTOM_Y - 1;
 const MAX_BALLS = 6;
 
@@ -1967,6 +1970,9 @@ class BreakoutGame {
 			} else if (!isSideHit) {
 				velocity.y = directionY * Math.abs(velocity.y);
 				position.y += directionY * overlapY;
+			}
+			if (brick.isBreakable) {
+				ball.airTime = Math.min(ball.airTime, GHOST_AFTER_SECONDS - GHOST_DELAY_AFTER_BREAK);
 			}
 			this.hitBrick(brick, ball.color);
 			return;
