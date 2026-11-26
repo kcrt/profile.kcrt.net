@@ -144,7 +144,7 @@ export const STAGES = [
 		armored: { cause: "staph", firstHit: "しわを のばして…", broken: "しわの おくまで！" },
 		// 【ぶんれつ間隔】: Staphylococcus aureus grows the longer it is left (Q15), and
 		// 【炎症を出す確率】: sometimes it sets off inflammation (a fire) next to it instead.
-		multiplying: { cause: "staph", intervalSeconds: 6, maxPerWave: 2, maxTotal: 12, inflameChance: 0.35 },
+		multiplying: { cause: "staph", intervalSeconds: 4, maxPerWave: 3, maxTotal: 24, inflameChance: 0.35 },
 		itemLooks: { beam: { label: "あらったら すぐ ぬる！" } },
 		theme: { background: "radial-gradient(ellipse at 50% 30%, rgba(14, 58, 88, .88), rgba(3, 12, 22, .94))", panel: 0x14405c, scenery: 0xe8b896, cell: 0x8fe0ff },
 		tempo: 124,
