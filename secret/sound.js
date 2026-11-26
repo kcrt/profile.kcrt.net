@@ -1,4 +1,4 @@
-/*! secret/sound.js — synthesized sound effects and music for the hidden side-scrolling breakout */
+/*! secret/sound.js — synthesized sound effects and music for the hidden breakout */
 
 const MUTE_STORAGE_KEY = "kcrt-secret-muted";
 const MASTER_VOLUME = 0.5;
@@ -237,9 +237,35 @@ export class SoundEngine {
 		});
 	}
 
-	/** A mast cell releasing a histamine granule. */
-	histamine() {
-		this.tone({ type: "sine", frequency: 700, endFrequency: 250, duration: 0.18, volume: 0.12 });
+	/** The mite king throwing out a little mite. */
+	scatter() {
+		this.tone({ type: "sine", frequency: 700, endFrequency: 250, duration: 0.18, volume: 0.1 });
+	}
+
+	/** A little mite sucked into the vacuum: a quick rising "fwip". */
+	suck() {
+		this.noise({ duration: 0.12, volume: 0.1, filterType: "bandpass", filterFrequency: 2500 });
+		this.tone({ type: "triangle", frequency: 400, endFrequency: 1400, duration: 0.1, volume: 0.08 });
+	}
+
+	/** A hidden fire put out for good: a soft hiss, then a clean bright chime. */
+	emberOut() {
+		this.noise({ duration: 0.25, volume: 0.18, filterFrequency: 3000 });
+		[1568, 2093, 2637].forEach((frequency, index) => {
+			this.tone({ type: "triangle", frequency, duration: 0.25, volume: 0.1, when: 0.04 + index * 0.05 });
+		});
+	}
+
+	/** A hidden fire flaring up again: a low whoosh. */
+	relight() {
+		this.noise({ duration: 0.35, volume: 0.2, filterType: "lowpass", filterFrequency: 900 });
+		this.tone({ type: "sawtooth", frequency: 110, endFrequency: 220, duration: 0.3, volume: 0.08 });
+	}
+
+	/** A germ splitting in two: a wobbly double blip. */
+	split() {
+		this.tone({ type: "square", frequency: 330, endFrequency: 440, duration: 0.08, volume: 0.06 });
+		this.tone({ type: "square", frequency: 440, endFrequency: 330, duration: 0.08, volume: 0.06, when: 0.09 });
 	}
 
 	itch() {

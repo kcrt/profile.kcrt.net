@@ -1,16 +1,19 @@
-/*! secret/breakout.js — a glassy side-scrolling 3D breakout hidden in profile.kcrt.net */
+/*! secret/breakout.js — a glassy 3D breakout about atopic dermatitis care, hidden in profile.kcrt.net */
 import * as THREE from "three/webgpu";
 import { clamp, luminance, max, pass, renderOutput, vec4 } from "three/tsl";
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { ICE_BRICK_ITEMS, ITEMS, ITEM_TYPES, ROW_COUNT, STAGES, expandStage } from "./stages.js";
+import { CAUSES, ICE_BRICK_ITEMS, ITEMS, ITEM_TYPES, PLAYABLE_ROWS, ROW_COUNT, STAGES, expandStage } from "./stages.js";
 import { SoundEngine } from "./sound.js";
-import { loadIconTextures } from "./icon-textures.js";
+import { drawPicture } from "./drawings.js";
 import { GamepadInput } from "./gamepad.js";
 
-// The player is a white blood cell (the profile photo in a glass bubble) travelling through
-// the body. The ball falls under gravity and is kept alive with the paddle; the camera follows
-// the ball to the right until it reaches the lymph node gate at the end of the stage.
+// The three stages are the three pillars of care: medicine, skin care and the home.
+// The ball is a clear glass sphere holding the tool of the stage (ointment, soap, a vacuum cleaner)
+// and the paddle is the hands that keep the care going. The ball falls under gravity and is kept
+// alive with the paddle. Stages 1 and 2 are cleared by clearing every cause (fires, germs, sweat,
+// and the hidden fires too); stage 3 is a boss fight against the mite king.
+// Nothing here blames the player: a lost ball is just "try again", and scratching is never scolded.
 
 // ---------- Tunables ----------
 // World: x grows to the right (0 = start of the stage, 1 unit = 1 level cell), y = 0 is the paddle.
@@ -35,41 +38,33 @@ const PADDLE_WIDTH = 3.2;
 const PADDLE_CATCH_MARGIN = 0.3; // a ball just past the paddle end still counts as a hit
 const PADDLE_HEIGHT = 0.36;
 const PADDLE_Y = 0;
-const PADDLE_START_X = 5;
 const PADDLE_KEYBOARD_SPEED = 16;
 
-const BRICK_ROW_HUES = [0.92, 0.02, 0.1, 0.17, 0.33, 0.5, 0.62, 0.75, 0.85];
+const CONFETTI_HUES = [0.92, 0.02, 0.1, 0.17, 0.33, 0.5, 0.62, 0.75, 0.85];
+const CAUSE_HUE_JITTER = 0.025; // neighbouring rows differ a little, so a cluster doesn't look flat
 const BRICK_SIZE = 0.9;
 const BRICK_DEPTH = 0.7;
 const BRICK_COLLISION_REACH = BRICK_SIZE / 2 + BALL_RADIUS + 0.2;
-const RED_CELL_BOB_AMPLITUDE = 1.1;
-const RED_CELL_BOB_SPEED = 1.6;
+const BUBBLE_BOB_AMPLITUDE = 1.1;
+const BUBBLE_BOB_SPEED = 1.6;
 
 const ITEM_RADIUS = 0.42;
 const ITEM_FALL_SPEED = 3.2;
 const RANDOM_DROP_CHANCE = 0.1;
 const WIDE_DURATION = 12;
 const WIDE_FACTOR = 1.6;
-const ITCH_DURATION = 4;
-const ITCH_FACTOR = 0.45; // clearly shorter at a glance
 const GUARD_DURATION = 20;
 const LAUNCH_GUARD_DURATION = 5; // every launch starts with a short guard
 const GUARD_Y = PADDLE_Y - 0.9;
 const BEAM_DURATION = 10;
 const BEAM_COOLDOWN = 0.22;
 const BEAM_SPEED = 14;
-// Antibody-shaped (Y) beam: stem + two arms with glowing antigen-binding tips.
-const ANTIBODY_STEM_LENGTH = 0.45;
-const ANTIBODY_ARM_LENGTH = 0.38;
-const ANTIBODY_ARM_ANGLE = 0.6;
-const ANTIBODY_TIP_RADIUS = 0.07;
-const ANTIBODY_SPIN_SPEED = 9;
-const ANTIBODY_ARM_TIP = new THREE.Vector2(
-	Math.sin(ANTIBODY_ARM_ANGLE) * ANTIBODY_ARM_LENGTH,
-	Math.cos(ANTIBODY_ARM_ANGLE) * ANTIBODY_ARM_LENGTH,
-);
-const ANTIBODY_HALF_WIDTH = ANTIBODY_ARM_TIP.x + ANTIBODY_TIP_RADIUS;
-const ANTIBODY_TOP = ANTIBODY_ARM_TIP.y + ANTIBODY_TIP_RADIUS;
+// The beam is a dollop of ointment (a puff of air in stage 3): a fat drop that puts out a fire
+// completely, leaving no hidden fire.
+const OINTMENT_RADIUS = 0.2;
+const OINTMENT_LENGTH = 0.32;
+const OINTMENT_HALF_WIDTH = OINTMENT_RADIUS;
+const OINTMENT_TOP = OINTMENT_LENGTH / 2 + OINTMENT_RADIUS;
 // Entering the Konami code while paused turns on MAX POWER (every power-up, for the rest of the run).
 const KONAMI_CODE = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight", "b", "a"];
 // B and A sit in swapped positions on Nintendo-style controllers, so either order is accepted.
@@ -89,22 +84,22 @@ const COIN_SCORE = 5;
 const COINS_PER_EXTRA_LIFE = 100;
 const COIN_SOUND_INTERVAL_MS = 45;
 /** @type {Record<string, number>} */
-const COINS_PER_BRICK = { allergen: 2, armored: 4, ice: 2 };
-// Rare golden bricks: every hit spurts coins, and breaking one is a JACKPOT.
+const COINS_PER_BRICK = { cause: 2, armored: 4, ice: 2 };
+// Rare golden bricks: every hit spurts sparkles, and breaking one is a JACKPOT.
 const GOLDEN_BRICK_CHANCE = 0.015;
 const GOLDEN_HIT_POINTS = 3;
 const GOLDEN_COINS_PER_HIT = 6;
 const JACKPOT_COINS = 40;
 const JACKPOT_SCORE = 2000;
-const GOLDEN_EMOJI = "💰";
+const GOLDEN_EMOJI = "⭐";
 const GOLDEN_SPARKLE_COLOR = new THREE.Color(0xfff2b0);
 
 // Combo tiers: announced when reached, and the screen edge glows while the combo lasts.
 const COMBO_TIERS = [
-	{ combo: 4, label: "GOOD", color: "#7dff9b" },
-	{ combo: 8, label: "GREAT!", color: "#66ccff" },
-	{ combo: 12, label: "EXCELLENT!", color: "#ffd966" },
-	{ combo: 20, label: "INSANE!!", color: "#ff66dd" },
+	{ combo: 4, label: "いいね！", color: "#7dff9b" },
+	{ combo: 8, label: "すごい！", color: "#66ccff" },
+	{ combo: 12, label: "つるスベ！", color: "#ffd966" },
+	{ combo: 20, label: "つるスベ マスター!!", color: "#ff66dd" },
 ];
 const MAX_SCORE_POPUPS = 40;
 
@@ -112,13 +107,11 @@ const MAX_SCORE_POPUPS = 40;
 const HIT_STOP = { armored: 0.035, golden: 0.06, boss: 0.05, comboTier: 0.05, jackpot: 0.15 };
 const SCORE_COUNT_UP_RATE = 10;
 
-const GOAL_DISTANCE_FROM_END = 3;
 const DEADLINE_DASH_SPACING = 1;
-const EPILOGUE_TEXT_WIDTH = 22;
-// The message is right-aligned so its "!" ends just left of the start wall: with the camera at
-// the start, the edge of the screen shows a sliver of it as a hint for sharp-eyed players.
-const EPILOGUE_TEXT_RIGHT_X = -1.3;
-const START_WALL_FADE_SPEED = 1.5;
+// When only a few causes are left they pulse, so the last one is easy to find.
+const FEW_LEFT_HIGHLIGHT = 3;
+// 【最後の数個への寄せ】: with only a few left, a paddle bounce leans this much towards the nearest one.
+const FEW_LEFT_AIM_ASSIST = 0.5;
 // Keys 1–3 jump to a stage, but only while developing locally.
 const IS_LOCAL_DEVELOPMENT = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 // Visits to these links are counted by link.kcrt.net (they just answer "OK").
@@ -126,28 +119,51 @@ const STATS_URLS = {
 	enterGame: "https://link.kcrt.net/profile-kcrt-net-enter-game",
 	clearGame: "https://link.kcrt.net/profile-kcrt-net-clear-game",
 };
-const GOAL_RING_RADIUS = 2.6;
 
-// Mast cell boss guarding the gate of the last stage.
-const BOSS_DISTANCE_FROM_GOAL = 10;
-const BOSS_RADIUS = 1.7;
-const BOSS_HIT_POINTS = 10;
-const BOSS_HIT_COOLDOWN = 0.2;
-const BOSS_BASE_Y = 5.6;
-const BOSS_BOB_AMPLITUDE = 2.2;
-const BOSS_BOB_SPEED = 0.8;
-const BOSS_GRANULE_COUNT = 28;
-const HISTAMINE_INTERVAL = 2.6;
-const HISTAMINE_RADIUS = 0.22;
-const HISTAMINE_GRAVITY = 9;
+// Stage 3: the mite king (ダニ大王) sits at the top center and scatters little mites.
+const BOSS_RADIUS = 1.5; // collision radius of its body
+// After a hit it blinks and can't be hit for a moment, so a ball caught between it and the
+// ceiling can't rattle off every hit point at once.
+const BOSS_HIT_COOLDOWN = 1.1;
+const BOSS_BASE_Y = 7.4; // its underside stays within easy reach of a bounce
+const BOSS_SWAY_X = 3;
+const BOSS_SWAY_SPEED = 0.55;
+const BOSS_BOB_Y = 0.5;
+const BOSS_GLOW = 0.15; // kept low: the bloom washes out a brighter body
+const BOSS_DEATH_SECONDS = 0.9; // the stage clears after its defeat animation
+// 【子分の間隔】: faster as the king gets weaker.
+const MINION_INTERVAL = { full: 1.4, weak: 0.75 };
+const MINION_POOL_SIZE = 40;
+const MINION_SIZE = 0.75;
+const MINION_GRAVITY = 3.2; // they drift down slowly, so there's time to vacuum them up
+const MINION_SCORE = 20;
+// 【吸い込み半径】: the vacuum sucks up little mites that come this close, without touching them.
+const SUCTION_RADIUS = 1.9;
+const SUCTION_PULL = 10; // how fast a caught mite closes in on the vacuum (per second, exponential)
+// 【子分でちぢむ割合】: a mite reaching the bar makes it a little shorter; it slowly grows back.
+const MINION_SHRINK = 0.88;
+const MIN_PADDLE_SHRINK = 0.5;
+const PADDLE_REGROW_PER_SECOND = 0.03;
+
+// Stage 1: hidden fires (かくれ炎症). Passing over one again puts it out for good.
+const EMBER_REACH = BALL_RADIUS + 0.75; // generous: going back over it should be easy to pull off
+const EMBER_SCORE = 50; // more than a fresh fire: keeping on is the strongest play
+const EMBER_COLOR = new THREE.Color(0xff7a33);
+const EMBER_OUT_COLOR = new THREE.Color(0xdff6ff);
+
+// Stage 2: multiplying germs. New ones never appear right next to a ball.
+const SPAWN_CLEARANCE_FROM_BALL = 1.6;
+const SPAWN_POP_DURATION = 0.35;
 
 const BASE_BALL_COLOR = new THREE.Color(0x88ccff);
 const LOST_BALL_COLOR = new THREE.Color(0xff5577);
-const TRAIL_LENGTH = 18;
+const TRAIL_LENGTH = 8; // short: a long trail hides the picture in the ball and clutters the field
 const SHARD_POOL_SIZE = 700;
 const SHARDS_PER_BRICK = 16;
 const DUST_COUNT = 140;
 const DUST_HALF_RANGE_X = 20;
+const BALL_PICTURE_WOBBLE = 0.35; // the picture inside the ball rocks instead of spinning, so it stays readable
+const BALL_PICTURE_BRIGHTNESS = 0.62;
 const BACKGROUND_CELLS_PER_UNIT = 0.35;
 
 const CAMERA_FOV = 42;
@@ -170,7 +186,6 @@ const easeOutBack = (t) => {
 };
 const clamp01 = (value) => THREE.MathUtils.clamp(value, 0, 1);
 const randomBetween = (min, max) => min + Math.random() * (max - min);
-const randomItem = () => ITEM_TYPES[Math.floor(Math.random() * ITEM_TYPES.length)];
 const randomElement = (array) => array[Math.floor(Math.random() * array.length)];
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
@@ -186,30 +201,8 @@ const reportStats = (event) => {
 	fetch(STATS_URLS[event], { mode: "no-cors", credentials: "omit", cache: "no-store", keepalive: true }).catch(() => {});
 };
 
-/**
- * A red blood cell: a biconcave disc (thick rim, thin dimpled center), facing the camera.
- * The thickness follows Evans & Fung's fit of the human erythrocyte (Microvasc Res 1972;4:335–347):
- * T(r) = sqrt(1 − ρ²)·(C0 + C2·ρ² + C4·ρ⁴), ρ = r / R, with R = 3.91, C0 = 0.81, C2 = 7.83, C4 = −4.39 (µm).
- */
-const createRedCellGeometry = (radius, segments = 32) => {
-	const cellRadius = 3.91;
-	const halfThickness = (rho) => (Math.sqrt(Math.max(1 - rho * rho, 0)) * (0.81 + 7.83 * rho ** 2 - 4.39 * rho ** 4)) / 2 / cellRadius;
-	// ρ = sin θ puts more points near the rim, where the surface curves fastest.
-	const profile = [];
-	for (let step = 0; step <= segments; step++) {
-		const rho = Math.sin(((step / segments) * Math.PI) / 2);
-		profile.push(new THREE.Vector2(rho * radius, halfThickness(rho) * radius));
-	}
-	const points = [...profile, ...profile.slice(0, -1).reverse().map((point) => new THREE.Vector2(point.x, -point.y))];
-	// LatheGeometry spins around Y; turn the axis towards the camera (Z).
-	return new THREE.LatheGeometry(points, 48).rotateX(Math.PI / 2);
-};
-
 /** The highest combo tier reached by a combo count, or undefined. */
 const comboTierFor = (combo) => COMBO_TIERS.findLast((tier) => combo >= tier.combo);
-
-/** Formats a duration in milliseconds as nanoseconds, e.g. "42,123,456,789 ns". */
-const formatNanoseconds = (milliseconds) => `${BigInt(Math.round(milliseconds * 1e6)).toLocaleString("en-US")} ns`;
 
 const loadStylesheet = (href) =>
 	new Promise((resolve, reject) => {
@@ -231,15 +224,6 @@ const createCanvasTexture = (size, draw) => {
 	return texture;
 };
 
-/** Draws the profile photo into a circular texture used inside the glass ball. */
-const createPhotoTexture = (image) =>
-	createCanvasTexture(256, (context, size) => {
-		context.beginPath();
-		context.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
-		context.clip();
-		context.drawImage(image, 0, 0, size, size);
-	});
-
 /** Soft radial glow used around balls, items and background cells. */
 const createGlowTexture = () =>
 	createCanvasTexture(128, (context, size) => {
@@ -251,7 +235,7 @@ const createGlowTexture = () =>
 		context.fillRect(0, 0, size, size);
 	});
 
-/** An allergen emoji shown on the front of a brick. */
+/** An emoji (a cause or an item) shown on the front of a brick or inside an item bubble. */
 const createEmojiTexture = (emoji) =>
 	createCanvasTexture(128, (context, size) => {
 		context.font = `${Math.round(size * 0.78)}px ${EMOJI_FONT}`;
@@ -260,28 +244,34 @@ const createEmojiTexture = (emoji) =>
 		context.fillText(emoji, size / 2, size * 0.54);
 	});
 
-/** The thank-you message written on the back wall of the hidden area left of the start (right-aligned). */
-const createEpilogueTexture = (lines) => {
-	const width = 2048;
-	const height = 640;
-	const rightPadding = 16; // room for the glow
-	const canvas = document.createElement("canvas");
-	canvas.width = width;
-	canvas.height = height;
-	const context = canvas.getContext("2d");
-	context.font = `700 ${Math.round(height * 0.22)}px system-ui, sans-serif`;
-	context.textAlign = "right";
-	context.textBaseline = "middle";
-	context.fillStyle = "#ffffff";
-	context.shadowColor = "rgba(255, 255, 255, .9)";
-	context.shadowBlur = height * 0.015;
-	lines.forEach((line, index) => {
-		context.fillText(line, width - rightPadding, (height * (index + 1)) / (lines.length + 1));
+/** The vacuum's reach: a dashed circle with arrows pointing in. It turns slowly, like a whirl. */
+const createSuctionTexture = () =>
+	createCanvasTexture(256, (context, size) => {
+		const center = size / 2;
+		const radius = size * 0.46;
+		context.strokeStyle = "rgba(220, 245, 255, .9)";
+		context.lineWidth = size * 0.018;
+		context.setLineDash([size * 0.06, size * 0.045]);
+		context.beginPath();
+		context.arc(center, center, radius, 0, Math.PI * 2);
+		context.stroke();
+		context.setLineDash([]);
+		context.fillStyle = "rgba(220, 245, 255, .9)";
+		for (let index = 0; index < 4; index++) {
+			const angle = (index / 4) * Math.PI * 2 + Math.PI / 4;
+			const outer = radius * 0.9;
+			const inner = radius * 0.7;
+			context.beginPath();
+			context.moveTo(center + Math.cos(angle) * inner, center + Math.sin(angle) * inner);
+			context.lineTo(center + Math.cos(angle + 0.12) * outer, center + Math.sin(angle + 0.12) * outer);
+			context.lineTo(center + Math.cos(angle - 0.12) * outer, center + Math.sin(angle - 0.12) * outer);
+			context.closePath();
+			context.fill();
+		}
 	});
-	const texture = new THREE.CanvasTexture(canvas);
-	texture.colorSpace = THREE.SRGBColorSpace;
-	return { texture, aspect: width / height, rightPaddingRatio: rightPadding / width };
-};
+
+/** A picture without an emoji (the germ, little mites, what is inside the ball), drawn on a canvas. */
+const createDrawingTexture = (drawing) => createCanvasTexture(128, (context, size) => drawPicture(context, size, drawing));
 
 /** Disposes the geometries and materials of a level object tree (shared textures are kept). */
 const disposeObjectTree = (root) => {
@@ -314,24 +304,20 @@ class BreakoutGame {
 		this.combo = 0;
 		this.stateTime = 0;
 		this.stageTime = 0;
-		this.stageStartedAt = 0;
-		this.totalClearTime = 0;
 
 		this.levelWidth = 0;
-		this.goalX = 0;
 		this.levelGroup = null;
-		this.leftBoundX = 0; // moves left when the hidden area behind the start opens
-		this.epilogueTexture = null;
 
-		this.paddleX = PADDLE_START_X;
-		this.paddleTargetX = PADDLE_START_X;
+		this.paddleX = 0;
+		this.paddleTargetX = 0;
+		/** 1 = full length; little mites reaching the bar make it shorter (stage 3). */
+		this.paddleShrink = 1;
 		this.paddleVelocity = 0;
 		this.paddleWidth = PADDLE_WIDTH;
 		this.pointerClient = null;
 		this.keysHeld = new Set();
 
 		this.isPaused = false;
-		this.pausedAt = 0;
 		this.messageBeforePause = "";
 		this.recentPausedKeys = [];
 		this.isMaxPower = false;
@@ -354,7 +340,6 @@ class BreakoutGame {
 		this.ballIntroFrom = new THREE.Vector3();
 
 		this.wideTime = 0;
-		this.itchTime = 0;
 		this.guardTime = 0;
 		this.beamTime = 0;
 		this.beamCooldown = 0;
@@ -362,7 +347,14 @@ class BreakoutGame {
 		this.items = [];
 
 		this.boss = null;
-		this.histamines = [];
+		this.minions = [];
+		this.itemDropTimer = 0;
+
+		this.embers = [];
+		this.multiplyTimer = 0;
+		this.multipliedCount = 0;
+		/** Lessons already explained by a toast in this run (each one is told once). */
+		this.toldLessons = new Set();
 
 		this.cameraX = 0;
 		this.cameraShake = 0;
@@ -372,7 +364,8 @@ class BreakoutGame {
 		this.bricks = [];
 		this.shards = [];
 		this.dust = [];
-		this.emojiTextures = new Map();
+		/** Brick / item faces by emoji or drawing name, shared between bricks. */
+		this.faceTextures = new Map();
 
 		this.raycaster = new THREE.Raycaster();
 		this.pointer = new THREE.Vector2();
@@ -396,8 +389,23 @@ class BreakoutGame {
 		return this.balls[0];
 	}
 
-	get isGoalLocked() {
-		return this.boss !== null && this.boss.hitPoints > 0;
+	/** Item types that can appear in the current stage. */
+	get stageItemTypes() {
+		return this.stage.itemTypes ?? ITEM_TYPES;
+	}
+
+	/** How an item looks and is announced in the current stage. */
+	itemLook(type) {
+		return { ...ITEMS[type], ...this.stage.itemLooks?.[type] };
+	}
+
+	randomItem() {
+		return randomElement(this.stageItemTypes);
+	}
+
+	/** Causes still to be cleared: cause bricks (also ones that appeared during play) and hidden fires. */
+	get remainingCauses() {
+		return this.bricks.filter((brick) => brick.alive && brick.cause !== undefined).length + this.embers.length;
 	}
 
 	async start() {
@@ -411,29 +419,27 @@ class BreakoutGame {
 		} catch (error) {
 			console.error(error);
 			this.showOverlay();
-			this.setMessage("This browser can't run the hidden game 😢");
+			this.setMessage("この ブラウザでは あそべません 😢");
 			setTimeout(() => this.close(), 2500);
 			return this.closed;
 		}
-		this.onProgress(0.25);
-
-		this.iconTextures = await loadIconTextures(Object.values(ITEMS).map((item) => item.icon));
 		this.onProgress(0.35);
 		await nextFrame();
 
 		this.createScene();
 		this.buildStage();
-		this.fitCamera();
 		this.onProgress(0.5);
 		await nextFrame();
 
 		// Compile shaders and warm up the post-processing while the overlay is still invisible,
 		// so the page keeps animating instead of freezing on the first frame.
-		// The boss is shown meanwhile so its shaders are ready when the last stage starts.
+		// The boss and a little mite are shown meanwhile so their shaders are ready when the last stage starts.
 		const isBossVisible = this.bossGroup.visible;
 		this.bossGroup.visible = true;
+		this.minionPool[0].visible = true;
 		await this.renderer.compileAsync(this.scene, this.camera);
 		this.bossGroup.visible = isBossVisible;
+		this.minionPool[0].visible = false;
 		this.onProgress(0.85);
 		await nextFrame();
 		this.pipeline.render();
@@ -542,8 +548,8 @@ class BreakoutGame {
 		this.ballLight.position.z = 2.5;
 		this.scene.add(this.ballLight);
 
-		this.photoTexture = createPhotoTexture(this.photo);
 		this.glowTexture = createGlowTexture();
+		this.suctionMaterial = new THREE.SpriteMaterial({ map: createSuctionTexture(), transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false });
 		this.ballShellGeometry = new THREE.SphereGeometry(BALL_RADIUS, 48, 32);
 		this.trailGeometry = new THREE.SphereGeometry(BALL_RADIUS, 16, 12);
 		this.itemShellGeometry = new THREE.SphereGeometry(ITEM_RADIUS, 32, 24);
@@ -551,19 +557,20 @@ class BreakoutGame {
 		this.brickGeometry = new THREE.BoxGeometry(BRICK_SIZE, BRICK_SIZE, BRICK_DEPTH);
 		this.brickEdgesGeometry = new THREE.EdgesGeometry(this.brickGeometry);
 		this.brickIconGeometry = new THREE.PlaneGeometry(BRICK_SIZE * 0.82, BRICK_SIZE * 0.82);
-		this.redCellGeometry = createRedCellGeometry(BRICK_SIZE * 0.5);
+		this.bubbleGeometry = new THREE.SphereGeometry(BRICK_SIZE * 0.5, 32, 24);
 
 		this.createPaddle();
 		this.createGuard();
 		this.createBeams();
 		this.createBoss();
+		this.createMinions();
 		this.createShards();
 		this.createCoins();
 		this.createDust();
 		this.createPipeline();
 	}
 
-	/** (Re)creates everything that belongs to the current stage: bricks, deadline, gate and backdrop. */
+	/** (Re)creates everything that belongs to the current stage: bricks, deadline, backdrop and boss. */
 	buildStage() {
 		for (const brick of this.bricks) {
 			this.scene.remove(brick.mesh);
@@ -581,40 +588,47 @@ class BreakoutGame {
 
 		const { rows, width } = expandStage(this.stage);
 		this.levelWidth = width;
-		this.leftBoundX = 0;
-		this.epilogueTexture?.dispose();
-		this.epilogueTexture = null;
-		this.goalX = width - GOAL_DISTANCE_FROM_END;
 		this.overlay.style.background = this.stage.theme.background;
+		// The ball shows the tool of the stage.
+		this.ballTexture = this.getFaceTexture(`drawing:${this.stage.ball}`, () => createDrawingTexture(this.stage.ball));
+		for (const ball of this.balls) {
+			ball.photoSprite.material.map = this.ballTexture;
+			ball.suction.visible = this.stage.boss !== undefined;
+		}
+		const beamColor = this.itemLook("beam").color;
+		this.beamMaterial.color.setHex(beamColor);
+		this.beamMaterial.emissive.setHex(beamColor);
 
 		rows.forEach((rowLayout, row) => {
-			const hue = BRICK_ROW_HUES[row % BRICK_ROW_HUES.length];
-			const y = BRICK_BOTTOM_Y + (ROW_COUNT - 1 - row);
 			[...rowLayout].forEach((cell, column) => {
 				if (cell === ".") {
 					return;
 				}
-				const item = cell === "?" ? randomItem() : ICE_BRICK_ITEMS[cell];
-				const basicKind = item ? "ice" : { a: "armored", s: "tissue", r: "redCell" }[cell] ?? "allergen";
-				const isGolden = (basicKind === "allergen" || basicKind === "armored") && Math.random() < GOLDEN_BRICK_CHANCE;
+				const item = cell === "?" ? this.randomItem() : ICE_BRICK_ITEMS[cell];
+				const basicKind = item ? "ice" : { a: "armored", s: "scenery", r: "bubble" }[cell] ?? "cause";
+				const isGolden = (basicKind === "cause" || basicKind === "armored") && Math.random() < GOLDEN_BRICK_CHANCE;
 				const kind = isGolden ? "golden" : basicKind;
-				this.bricks.push(this.createBrick({ kind, item, hue, x: column + 0.5, y, row, column }));
+				const cause = { cause: randomElement(this.stage.causes), armored: this.stage.armored?.cause }[kind];
+				this.bricks.push(this.createBrick({ kind, item, cause, row, column }));
 			});
 		});
 
+		this.clearEmbers();
+		this.multiplyTimer = 0;
+		this.multipliedCount = 0;
+
 		this.createBackdrop();
 		this.createDeadline();
-		this.createGate();
 		this.resetBoss();
+		this.fitCamera(); // the view depends on the stage width
 	}
 
 	createBackdrop() {
 		const { theme } = this.stage;
 		const margin = 30;
-		// The hidden area (if any) lies left of x = 0, behind the start wall.
-		const startX = -(this.stage.epilogue?.width ?? 0);
-		const spanWidth = this.levelWidth - startX;
-		const spanCenterX = (startX + this.levelWidth) / 2;
+		const startX = 0;
+		const spanWidth = this.levelWidth;
+		const spanCenterX = this.levelWidth / 2;
 		const height = VIEW_TOP_Y - VIEW_BOTTOM_Y + 8;
 		const backPanel = new THREE.Mesh(
 			new THREE.PlaneGeometry(spanWidth + margin * 2, height),
@@ -622,7 +636,7 @@ class BreakoutGame {
 		);
 		backPanel.position.set(spanCenterX, VIEW_CENTER_Y, -0.9);
 
-		// A grid of 2-unit squares behind the field; it makes the scrolling easy to feel.
+		// A grid of 2-unit squares behind the field; it makes the camera movement easy to feel.
 		const gridPoints = [];
 		const bottom = VIEW_BOTTOM_Y - 2;
 		const top = VIEW_TOP_Y + 2;
@@ -658,36 +672,13 @@ class BreakoutGame {
 		this.wallMaterial = new THREE.MeshStandardMaterial({ color: 0x111122, emissive: theme.cell, emissiveIntensity: 1.6, transparent: true, opacity: 0.9 });
 		const sideGeometry = new THREE.BoxGeometry(0.12, CEILING_Y - PADDLE_Y + 1.2, 0.12);
 		const wallCenterY = (CEILING_Y + PADDLE_Y - 1.2) / 2;
-		// The start wall has its own material, as it fades away when the hidden area opens.
-		this.startWallMaterial = this.wallMaterial.clone();
-		this.startWall = new THREE.Mesh(sideGeometry, this.startWallMaterial);
-		this.startWall.position.set(-0.06, wallCenterY, 0);
+		const leftWall = new THREE.Mesh(sideGeometry, this.wallMaterial);
+		leftWall.position.set(-0.06, wallCenterY, 0);
 		const rightWall = new THREE.Mesh(sideGeometry.clone(), this.wallMaterial);
 		rightWall.position.set(this.levelWidth + 0.06, wallCenterY, 0);
 		const ceiling = new THREE.Mesh(new THREE.BoxGeometry(spanWidth + 0.24, 0.12, 0.12), this.wallMaterial);
 		ceiling.position.set(spanCenterX, CEILING_Y + 0.06, 0);
-		this.levelGroup.add(backPanel, grid, this.startWall, rightWall, ceiling);
-
-		if (this.stage.epilogue) {
-			const outerWall = new THREE.Mesh(sideGeometry.clone(), this.wallMaterial);
-			outerWall.position.set(startX - 0.06, wallCenterY, 0);
-			const { texture, aspect, rightPaddingRatio } = createEpilogueTexture(this.stage.epilogue.lines);
-			this.epilogueTexture = texture;
-			const message = new THREE.Mesh(
-				new THREE.PlaneGeometry(EPILOGUE_TEXT_WIDTH, EPILOGUE_TEXT_WIDTH / aspect),
-				new THREE.MeshBasicMaterial({ map: texture, color: new THREE.Color(theme.cell).lerp(new THREE.Color(0xffffff), 0.5).multiplyScalar(0.7), transparent: true, depthWrite: false }),
-			);
-			message.position.set(EPILOGUE_TEXT_RIGHT_X + (rightPaddingRatio - 0.5) * EPILOGUE_TEXT_WIDTH, VIEW_CENTER_Y + 0.6, -0.8);
-			this.levelGroup.add(outerWall, message);
-		}
-	}
-
-	/** Opens the hidden area left of the start (after the boss of a stage with an epilogue is down). */
-	openEpilogue() {
-		if (!this.stage.epilogue) {
-			return;
-		}
-		this.leftBoundX = -this.stage.epilogue.width;
+		this.levelGroup.add(backPanel, grid, leftWall, rightWall, ceiling);
 	}
 
 	/**
@@ -695,8 +686,8 @@ class BreakoutGame {
 	 * dashed so it can't be mistaken for the (bright, solid) guard.
 	 */
 	createDeadline() {
-		const startX = -(this.stage.epilogue?.width ?? 0);
-		const dashCount = Math.ceil((this.levelWidth - startX) / DEADLINE_DASH_SPACING);
+		const startX = 0;
+		const dashCount = Math.ceil(this.levelWidth / DEADLINE_DASH_SPACING);
 		const deadline = new THREE.InstancedMesh(
 			new THREE.BoxGeometry(DEADLINE_DASH_SPACING * 0.5, 0.05, 0.05),
 			new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff4466).multiplyScalar(0.55), transparent: true, opacity: 0.6, depthWrite: false }),
@@ -711,24 +702,6 @@ class BreakoutGame {
 			deadline.setMatrixAt(index, this.dummy.matrix);
 		}
 		this.levelGroup.add(deadline);
-	}
-
-	/** The lymph node gate at the end of the stage, with a barrier while the boss is alive. */
-	createGate() {
-		const ringMaterial = new THREE.MeshStandardMaterial({ color: 0x113322, emissive: 0x7dff9b, emissiveIntensity: 2.2 });
-		this.gateRing = new THREE.Mesh(new THREE.TorusGeometry(GOAL_RING_RADIUS, 0.14, 16, 64), ringMaterial);
-		this.gateRing.position.set(this.goalX, VIEW_CENTER_Y, 0);
-		this.gateRing.rotation.y = 1.1;
-
-		this.gateBeamMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x7dff9b).multiplyScalar(1.5), transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false });
-		const gateBeam = new THREE.Mesh(new THREE.PlaneGeometry(0.5, CEILING_Y - PADDLE_Y + 1), this.gateBeamMaterial);
-		gateBeam.position.set(this.goalX, (CEILING_Y + PADDLE_Y) / 2, -0.2);
-
-		this.barrierMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xd96cff).multiplyScalar(1.4), transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false });
-		this.barrier = new THREE.Mesh(new THREE.BoxGeometry(0.2, CEILING_Y - PADDLE_Y + 1, 0.6), this.barrierMaterial);
-		this.barrier.position.set(this.goalX, (CEILING_Y + PADDLE_Y) / 2, 0);
-
-		this.levelGroup.add(this.gateRing, gateBeam, this.barrier);
 	}
 
 	createPaddle() {
@@ -778,98 +751,158 @@ class BreakoutGame {
 	}
 
 	createBeams() {
-		const color = new THREE.Color(ITEMS.beam.color);
-		this.antibodyStemGeometry = new THREE.CapsuleGeometry(0.05, ANTIBODY_STEM_LENGTH, 4, 8);
-		// Arms pivot at the fork (their bottom end), so translate them up by half their length.
-		this.antibodyArmGeometry = new THREE.CapsuleGeometry(0.045, ANTIBODY_ARM_LENGTH, 4, 8).translate(0, ANTIBODY_ARM_LENGTH / 2, 0);
-		this.antibodyTipGeometry = new THREE.SphereGeometry(ANTIBODY_TIP_RADIUS, 12, 8);
-		this.beamMaterial = new THREE.MeshBasicMaterial({
-			color: color.clone().multiplyScalar(3),
-			transparent: true,
-			opacity: 0.95,
-			blending: THREE.AdditiveBlending,
-			depthWrite: false,
-		});
-		this.antibodyTipMaterial = new THREE.MeshBasicMaterial({
-			color: new THREE.Color(0xffffff).lerp(color, 0.3).multiplyScalar(4),
-			transparent: true,
-			blending: THREE.AdditiveBlending,
-			depthWrite: false,
+		// A white, glossy dollop of ointment.
+		this.ointmentGeometry = new THREE.CapsuleGeometry(OINTMENT_RADIUS, OINTMENT_LENGTH, 6, 12);
+		this.beamMaterial = new THREE.MeshPhysicalMaterial({
+			color: ITEMS.beam.color,
+			emissive: ITEMS.beam.color,
+			emissiveIntensity: 0.6,
+			roughness: 0.15,
+			clearcoat: 1,
 		});
 	}
 
-	/** Builds a Y-shaped antibody whose origin is the fork point. */
-	createAntibody() {
-		const antibody = new THREE.Group();
-		const stem = new THREE.Mesh(this.antibodyStemGeometry, this.beamMaterial);
-		stem.position.y = -ANTIBODY_STEM_LENGTH / 2;
-		antibody.add(stem);
-		for (const side of [-1, 1]) {
-			const arm = new THREE.Mesh(this.antibodyArmGeometry, this.beamMaterial);
-			arm.rotation.z = -side * ANTIBODY_ARM_ANGLE;
-			const tip = new THREE.Mesh(this.antibodyTipGeometry, this.antibodyTipMaterial);
-			tip.position.set(side * ANTIBODY_ARM_TIP.x, ANTIBODY_ARM_TIP.y, 0);
-			antibody.add(arm, tip);
-		}
-		return antibody;
-	}
-
-	/** The mast cell: a glassy cell packed with histamine granules around a nucleus. */
+	/**
+	 * The mite king: a house dust mite seen from above, as under a microscope, facing the camera.
+	 * A pale, see-through oval body with the darker gut showing through, mouthparts in front,
+	 * four pairs of jointed legs (the front two reach forward, the back two backward) and long
+	 * hairs at the rear. House dust mites have no eyes, so it has none; a small crown makes it the king.
+	 */
 	createBoss() {
 		this.bossGroup = new THREE.Group();
 		this.bossShellMaterial = new THREE.MeshPhysicalMaterial({
-			color: 0xd9a6ff,
-			emissive: 0x8a3dd9,
-			emissiveIntensity: 0.4,
+			color: 0xbf9b68, // darker than it looks: the lights and the bloom brighten it a lot
+			emissive: 0x3a2410,
+			emissiveIntensity: BOSS_GLOW,
 			transparent: true,
-			opacity: 0.35,
-			roughness: 0.1,
-			clearcoat: 1,
-			iridescence: 1,
-			iridescenceIOR: 1.4,
+			opacity: 0.8,
+			roughness: 0.6,
+			clearcoat: 0.3,
 			depthWrite: false,
 		});
-		const shell = new THREE.Mesh(new THREE.SphereGeometry(BOSS_RADIUS, 48, 32), this.bossShellMaterial);
-		shell.renderOrder = 2;
-		const nucleus = new THREE.Mesh(
-			new THREE.SphereGeometry(BOSS_RADIUS * 0.38, 32, 24),
-			new THREE.MeshStandardMaterial({ color: 0x3a1066, emissive: 0x9b4dff, emissiveIntensity: 0.8 }),
+		const body = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), this.bossShellMaterial);
+		body.scale.set(1.35, 1.7, 0.75);
+		body.renderOrder = 2;
+		// A shallow groove across the back, where the front and rear parts of the body meet.
+		const groove = new THREE.Mesh(
+			new THREE.TorusGeometry(1, 0.035, 8, 48, Math.PI * 0.8).rotateZ(Math.PI * 1.1),
+			new THREE.MeshStandardMaterial({ color: 0xa8875a }),
 		);
-		this.histamineGeometry = new THREE.SphereGeometry(HISTAMINE_RADIUS, 16, 12);
-		this.histamineMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff66dd).multiplyScalar(2.2) });
-		this.bossGranules = new THREE.Group();
-		for (let index = 0; index < BOSS_GRANULE_COUNT; index++) {
-			const granule = new THREE.Mesh(this.histamineGeometry, this.histamineMaterial);
-			granule.position.randomDirection().multiplyScalar(randomBetween(BOSS_RADIUS * 0.45, BOSS_RADIUS * 0.8));
-			granule.scale.setScalar(randomBetween(0.6, 1.1));
-			this.bossGranules.add(granule);
-		}
-		this.bossGroup.add(nucleus, this.bossGranules, shell);
+		groove.scale.set(1.3, 0.35, 1);
+		groove.position.set(0, 0.55, 0.62);
+		const gut = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshStandardMaterial({ color: 0x7a4a22, emissive: 0x3a1e08, emissiveIntensity: 0.3 }));
+		gut.scale.set(0.55, 0.75, 0.35);
+		gut.position.set(0.1, -0.2, 0);
+		gut.renderOrder = 1;
+
+		const limbMaterial = new THREE.MeshStandardMaterial({ color: 0xb07a45, emissive: 0x3a1e08, emissiveIntensity: 0.3, roughness: 0.5 });
+		const mouthBase = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), limbMaterial);
+		mouthBase.scale.set(0.42, 0.5, 0.3);
+		mouthBase.position.set(0, 1.75, 0);
+		const pincerGeometry = new THREE.CapsuleGeometry(0.1, 0.35, 4, 8);
+		const pincers = [-1, 1].map((side) => {
+			const pincer = new THREE.Mesh(pincerGeometry, limbMaterial);
+			pincer.position.set(side * 0.15, 2.2, 0);
+			pincer.rotation.z = -side * 0.25;
+			return pincer;
+		});
+
+		// Legs: two segments each, pivoting at the body (thigh) and at the knee.
+		const thighLength = 1.0;
+		const shinLength = 0.95;
+		const thighGeometry = new THREE.CapsuleGeometry(0.12, thighLength, 4, 8).translate(0, thighLength / 2, 0);
+		const shinGeometry = new THREE.CapsuleGeometry(0.09, shinLength, 4, 8).translate(0, shinLength / 2, 0);
+		const jointGeometry = new THREE.SphereGeometry(0.15, 12, 8);
+		const legPairs = [
+			{ y: 1.0, angle: 0.55, knee: 0.55 }, // reach forward
+			{ y: 0.5, angle: 1.15, knee: 0.45 },
+			{ y: -0.5, angle: 2.0, knee: -0.45 }, // reach backward
+			{ y: -0.95, angle: 2.55, knee: -0.5 },
+		];
+		this.bossLegs = legPairs.flatMap(({ y, angle, knee }, pairIndex) =>
+			[-1, 1].map((side) => {
+				const hip = new THREE.Group();
+				hip.position.set(side * 1.05 * Math.sqrt(Math.max(1 - (y / 1.7) ** 2, 0.2)), y, 0);
+				const thigh = new THREE.Mesh(thighGeometry, limbMaterial);
+				const kneeJoint = new THREE.Group();
+				kneeJoint.position.y = thighLength;
+				kneeJoint.rotation.z = side * knee;
+				kneeJoint.add(new THREE.Mesh(jointGeometry, limbMaterial), new THREE.Mesh(shinGeometry, limbMaterial));
+				hip.add(thigh, kneeJoint);
+				// rotation.z turns counter-clockwise from +y; mirrored for the left side.
+				hip.userData = { baseAngle: -side * angle, side, phase: pairIndex * 1.3 + (side > 0 ? Math.PI : 0) };
+				hip.rotation.z = hip.userData.baseAngle;
+				return hip;
+			}),
+		);
+
+		// Long hairs (setae) at the rear and sides.
+		const hairMaterial = new THREE.MeshBasicMaterial({ color: 0xd9b98a });
+		const hairs = [-0.5, -0.2, 0.2, 0.5, -1.1, 1.1].map((spread) => {
+			const length = Math.abs(spread) > 1 ? 1.0 : 1.4;
+			const hair = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.012, length, 5).translate(0, -length / 2, 0), hairMaterial);
+			hair.position.set(spread * 0.6, Math.abs(spread) > 1 ? -0.9 : -1.55, 0);
+			hair.rotation.z = spread * 0.45;
+			return hair;
+		});
+
+		// A little crown: it is the king, after all.
+		const crown = new THREE.Mesh(
+			new THREE.CylinderGeometry(0.4, 0.48, 0.38, 5, 1, true),
+			new THREE.MeshStandardMaterial({ color: 0xffcc33, emissive: 0xffaa00, emissiveIntensity: 0.8, metalness: 1, roughness: 0.3, side: THREE.DoubleSide }),
+		);
+		crown.position.set(0, 1.25, 0.55);
+		crown.rotation.x = 0.5;
+
+		this.bossGroup.add(gut, body, groove, mouthBase, ...pincers, ...this.bossLegs, ...hairs, crown);
 		this.bossGroup.visible = false;
 		this.scene.add(this.bossGroup);
 	}
 
+	/** A pool of little mites (sprites sharing one material), scattered by the mite king. */
+	createMinions() {
+		this.minionMaterial = new THREE.SpriteMaterial({ map: this.getFaceTexture("drawing:mite", () => createDrawingTexture("mite")), transparent: true, depthWrite: false });
+		this.minionPool = Array.from({ length: MINION_POOL_SIZE }, () => {
+			const sprite = new THREE.Sprite(this.minionMaterial);
+			sprite.scale.setScalar(MINION_SIZE);
+			sprite.visible = false;
+			this.scene.add(sprite);
+			return sprite;
+		});
+	}
+
 	resetBoss() {
-		this.clearHistamines();
-		if (!this.stage.boss) {
+		this.clearMinions();
+		this.paddleShrink = 1;
+		const rule = this.stage.boss;
+		if (!rule) {
 			this.boss = null;
 			this.bossGroup.visible = false;
 			return;
 		}
 		this.boss = {
-			position: new THREE.Vector3(this.goalX - BOSS_DISTANCE_FROM_GOAL, BOSS_BASE_Y, 0),
-			hitPoints: BOSS_HIT_POINTS,
+			position: new THREE.Vector3(this.levelWidth / 2, BOSS_BASE_Y, 0),
+			hitPoints: rule.hitPoints,
+			maxHitPoints: rule.hitPoints,
 			hitCooldown: 0,
-			releaseTimer: HISTAMINE_INTERVAL,
+			spawnTimer: MINION_INTERVAL.full,
 			flash: 0,
 			deathTime: 0,
 		};
+		this.itemDropTimer = randomBetween(...rule.itemIntervalSeconds);
+		this.bossShellMaterial.opacity = 0.8;
 		this.bossGroup.visible = true;
 		this.bossGroup.scale.setScalar(1);
 		this.bossGroup.position.copy(this.boss.position);
 	}
 
-	createBrick({ kind, item, hue, x, y, row, column }) {
+	/**
+	 * @param {{ kind: string, item?: string, cause?: string, row: number, column: number, isSpawned?: boolean }} options
+	 *   isSpawned: appeared during play (a relit fire or a new germ); gives no coins, so it can't be farmed
+	 */
+	createBrick({ kind, item, cause, row, column, isSpawned = false }) {
+		const x = column + 0.5;
+		const y = BRICK_BOTTOM_Y + (ROW_COUNT - 1 - row);
 		let color;
 		let material;
 		let geometry = this.brickGeometry;
@@ -878,14 +911,26 @@ class BreakoutGame {
 				color = new THREE.Color(0xffc933);
 				material = new THREE.MeshPhysicalMaterial({ color, emissive: 0xffaa00, emissiveIntensity: 0.6, metalness: 1, roughness: 0.2, clearcoat: 1 });
 				break;
-			case "tissue":
-				color = new THREE.Color(this.stage.theme.tissue);
+			case "scenery":
+				color = new THREE.Color(this.stage.theme.scenery);
 				material = new THREE.MeshPhysicalMaterial({ color, emissive: color, emissiveIntensity: 0.15, roughness: 0.55, clearcoat: 0.6, transparent: true, opacity: 0.92 });
 				break;
-			case "redCell":
-				color = new THREE.Color(0xff3344);
-				geometry = this.redCellGeometry;
-				material = new THREE.MeshPhysicalMaterial({ color, emissive: color, emissiveIntensity: 0.12, roughness: 0.35, clearcoat: 1 });
+			case "bubble":
+				// A soap bubble: clear, rainbow-tinted glass.
+				color = new THREE.Color(0xdff6ff);
+				geometry = this.bubbleGeometry;
+				material = new THREE.MeshPhysicalMaterial({
+					color,
+					emissive: 0x8fd8ff,
+					emissiveIntensity: 0.12,
+					transparent: true,
+					opacity: 0.35,
+					roughness: 0,
+					clearcoat: 1,
+					iridescence: 1,
+					iridescenceIOR: 1.3,
+					depthWrite: false,
+				});
 				break;
 			case "ice":
 				color = new THREE.Color(0x3d8fd6);
@@ -903,7 +948,9 @@ class BreakoutGame {
 				break;
 			default: {
 				const isArmored = kind === "armored";
-				color = new THREE.Color().setHSL(hue, 0.95, isArmored ? 0.62 : 0.5);
+				const { hue, saturation } = CAUSES[cause];
+				const jitter = ((row % 3) - 1) * CAUSE_HUE_JITTER;
+				color = new THREE.Color().setHSL((hue + jitter + 1) % 1, saturation, isArmored ? 0.62 : 0.5);
 				material = new THREE.MeshPhysicalMaterial({
 					color,
 					emissive: color,
@@ -923,27 +970,23 @@ class BreakoutGame {
 		mesh.renderOrder = 2;
 
 		let edges = null;
-		if (kind !== "redCell") {
+		if (kind !== "bubble") {
 			edges = new THREE.LineSegments(
 				this.brickEdgesGeometry,
-				new THREE.LineBasicMaterial({ color: color.clone().multiplyScalar(kind === "tissue" ? 1.2 : 2.5), transparent: true, opacity: kind === "tissue" ? 0.5 : 0.9 }),
+				new THREE.LineBasicMaterial({ color: color.clone().multiplyScalar(kind === "scenery" ? 1.2 : 2.5), transparent: true, opacity: kind === "scenery" ? 0.5 : 0.9 }),
 			);
 			mesh.add(edges);
 		}
 
-		// Ice bricks show the item they hold, allergens show what they are.
+		// Ice bricks show the item they hold, causes show what they are.
 		let icon = null;
-		const iconMap = item ? this.iconTextures.get(ITEMS[item].icon) : kind === "golden"
-					? this.getEmojiTexture(GOLDEN_EMOJI)
-					: kind === "allergen" || kind === "armored"
-						? this.getEmojiTexture(randomElement(this.stage.allergens))
-						: null;
+		const iconMap = item ? this.getEmojiTexture(this.itemLook(item).emoji) : kind === "golden" ? this.getEmojiTexture(GOLDEN_EMOJI) : cause ? this.getCauseTexture(cause) : null;
 		if (iconMap) {
 			icon = new THREE.Mesh(
 				this.brickIconGeometry,
 				new THREE.MeshBasicMaterial({
 					map: iconMap,
-					color: item ? new THREE.Color(ITEMS[item].color).multiplyScalar(1.3) : new THREE.Color(0xffffff).multiplyScalar(0.85),
+					color: new THREE.Color(0xffffff).multiplyScalar(0.85),
 					transparent: true,
 					depthWrite: false,
 				}),
@@ -962,13 +1005,18 @@ class BreakoutGame {
 			icon,
 			kind,
 			item,
+			cause,
+			row,
+			column,
+			isSpawned,
+			spawnAge: isSpawned ? 0 : SPAWN_POP_DURATION,
 			color,
 			x,
 			baseY: y,
 			y,
 			bobPhase: column * 0.9 + row,
 			halfSize: BRICK_SIZE / 2,
-			isBreakable: kind !== "tissue" && kind !== "redCell",
+			isBreakable: kind !== "scenery" && kind !== "bubble",
 			maxHitPoints,
 			hitPoints: maxHitPoints,
 			baseOpacity: material.opacity,
@@ -979,10 +1027,20 @@ class BreakoutGame {
 	}
 
 	getEmojiTexture(emoji) {
-		let texture = this.emojiTextures.get(emoji);
+		return this.getFaceTexture(`emoji:${emoji}`, () => createEmojiTexture(emoji));
+	}
+
+	/** @param {string} cause - a key of CAUSES */
+	getCauseTexture(cause) {
+		const { emoji, drawing } = CAUSES[cause];
+		return emoji ? this.getEmojiTexture(emoji) : this.getFaceTexture(`drawing:${drawing}`, () => createDrawingTexture(drawing));
+	}
+
+	getFaceTexture(key, create) {
+		let texture = this.faceTextures.get(key);
 		if (!texture) {
-			texture = createEmojiTexture(emoji);
-			this.emojiTextures.set(emoji, texture);
+			texture = create();
+			this.faceTextures.set(key, texture);
 		}
 		return texture;
 	}
@@ -1051,8 +1109,10 @@ class BreakoutGame {
 		const color = BASE_BALL_COLOR.clone();
 		const group = new THREE.Group();
 
-		const photoSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.photoTexture, transparent: true }));
-		photoSprite.scale.setScalar(BALL_RADIUS * 1.8);
+		// The tool of the stage (ointment, soap, a vacuum cleaner) inside the clear glass.
+		// Dimmed a little and the glow kept soft, so the bloom doesn't wash the picture out.
+		const photoSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.ballTexture, color: new THREE.Color(BALL_PICTURE_BRIGHTNESS, BALL_PICTURE_BRIGHTNESS, BALL_PICTURE_BRIGHTNESS), transparent: true }));
+		photoSprite.scale.setScalar(BALL_RADIUS * 2.2);
 		photoSprite.renderOrder = 1;
 
 		const shell = new THREE.Mesh(
@@ -1075,7 +1135,7 @@ class BreakoutGame {
 				map: this.glowTexture,
 				color,
 				transparent: true,
-				opacity: 0.45,
+				opacity: 0.2,
 				blending: THREE.AdditiveBlending,
 				depthWrite: false,
 			}),
@@ -1083,7 +1143,12 @@ class BreakoutGame {
 		glow.scale.setScalar(BALL_RADIUS * 3.6);
 		glow.renderOrder = 0;
 
-		group.add(glow, photoSprite, shell);
+		// Stage 3: shows how far the vacuum reaches.
+		const suction = new THREE.Sprite(this.suctionMaterial);
+		suction.scale.setScalar(SUCTION_RADIUS * 2);
+		suction.visible = this.stage.boss !== undefined;
+
+		group.add(glow, photoSprite, shell, suction);
 		this.scene.add(group);
 
 		const trail = Array.from({ length: TRAIL_LENGTH }, (_, index) => {
@@ -1092,7 +1157,7 @@ class BreakoutGame {
 				new THREE.MeshBasicMaterial({
 					color,
 					transparent: true,
-					opacity: 0.35 * (1 - index / TRAIL_LENGTH),
+					opacity: 0.22 * (1 - index / TRAIL_LENGTH),
 					blending: THREE.AdditiveBlending,
 					depthWrite: false,
 				}),
@@ -1102,7 +1167,7 @@ class BreakoutGame {
 			return mesh;
 		});
 
-		const ball = { position: position.clone(), velocity: velocity.clone(), spin: 0, airTime: 0, color, group, photoSprite, shell, glow, trail, history: [] };
+		const ball = { position: position.clone(), velocity: velocity.clone(), spin: 0, airTime: 0, color, group, photoSprite, shell, glow, suction, trail, history: [] };
 		this.balls.push(ball);
 		return ball;
 	}
@@ -1224,11 +1289,15 @@ class BreakoutGame {
 				this.startStage();
 				break;
 			case "over":
+				// A break, not a reset: every player gets to see all three pillars.
+				this.lives = INITIAL_LIVES;
+				this.buildStage();
+				this.startStage();
+				break;
 			case "complete":
 				this.stageIndex = 0;
 				this.score = 0;
 				this.lives = INITIAL_LIVES;
-				this.totalClearTime = 0;
 				this.isMaxPower = false;
 				this.coinCount = 0;
 				this.buildStage();
@@ -1256,7 +1325,6 @@ class BreakoutGame {
 		this.isPaused = false;
 		this.updatePauseButton();
 		this.stageIndex = index;
-		this.stageStartedAt = 0;
 		this.buildStage();
 		this.startStage();
 	}
@@ -1279,7 +1347,6 @@ class BreakoutGame {
 			return;
 		}
 		this.isPaused = true;
-		this.pausedAt = performance.now();
 		this.messageBeforePause = this.messageBox.textContent;
 		this.recentPausedKeys = [];
 		this.keysHeld.clear();
@@ -1294,12 +1361,7 @@ class BreakoutGame {
 			return;
 		}
 		this.isPaused = false;
-		const now = performance.now();
-		// The paused time doesn't count towards the clear time.
-		if (this.stageStartedAt !== 0) {
-			this.stageStartedAt += now - this.pausedAt;
-		}
-		this.lastFrameTime = now;
+		this.lastFrameTime = performance.now();
 		this.setMessage(this.messageBeforePause);
 		this.sound.startMusic(this.stage);
 		this.sound.pauseChime();
@@ -1307,7 +1369,7 @@ class BreakoutGame {
 	}
 
 	showPausedMessage() {
-		this.setMessage(`PAUSED${this.isMaxPower ? "\n★ MAX POWER ★" : ""}\n${this.isGamepadConnected ? "Start" : "P / ⏸"} to resume`);
+		this.setMessage(`ひとやすみ中${this.isMaxPower ? "\n★ MAX POWER ★" : ""}\n${this.isGamepadConnected ? "Start" : "P / ⏸"} で つづける`);
 	}
 
 	updatePauseButton() {
@@ -1344,7 +1406,9 @@ class BreakoutGame {
 		const aspect = window.innerWidth / window.innerHeight;
 		const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2));
 		const halfHeight = (VIEW_TOP_Y - VIEW_BOTTOM_Y) / 2 + 0.4;
-		this.cameraDistance = Math.max(halfHeight / tanHalfFov, MIN_HALF_VIEW_WIDTH / (tanHalfFov * aspect));
+		// The whole stage stays in view, even on a phone held upright: every cause has to be found.
+		const minHalfWidth = Math.max(MIN_HALF_VIEW_WIDTH, this.levelWidth / 2 + 0.6);
+		this.cameraDistance = Math.max(halfHeight / tanHalfFov, minHalfWidth / (tanHalfFov * aspect));
 		this.halfViewWidth = this.cameraDistance * tanHalfFov * aspect;
 		this.camera.aspect = aspect;
 		this.camera.updateProjectionMatrix();
@@ -1354,10 +1418,10 @@ class BreakoutGame {
 
 	clampCameraX(x) {
 		const margin = this.halfViewWidth - 0.6;
-		if (this.levelWidth - this.leftBoundX <= margin * 2) {
-			return (this.leftBoundX + this.levelWidth) / 2;
+		if (this.levelWidth <= margin * 2) {
+			return this.levelWidth / 2;
 		}
-		return THREE.MathUtils.clamp(x, this.leftBoundX + margin, this.levelWidth - margin);
+		return THREE.MathUtils.clamp(x, margin, this.levelWidth - margin);
 	}
 
 	placeCamera(swayX, swayY) {
@@ -1379,9 +1443,10 @@ class BreakoutGame {
 		if (this.balls.length > 0) {
 			this.ballIntroFrom.copy(this.balls[0].position);
 		}
-		this.paddleX = PADDLE_START_X;
-		this.paddleTargetX = PADDLE_START_X;
-		this.cameraX = this.clampCameraX(PADDLE_START_X);
+		const startX = this.levelWidth / 2;
+		this.paddleX = startX;
+		this.paddleTargetX = startX;
+		this.cameraX = this.clampCameraX(startX);
 		this.placeCamera(0, 0);
 		this.resetBalls();
 		this.resetCoins();
@@ -1393,7 +1458,6 @@ class BreakoutGame {
 
 	clearEffects() {
 		this.wideTime = 0;
-		this.itchTime = 0;
 		this.guardTime = 0;
 		this.beamTime = 0;
 		for (const item of this.items) {
@@ -1404,14 +1468,14 @@ class BreakoutGame {
 			this.scene.remove(beam.mesh);
 		}
 		this.beams = [];
-		this.clearHistamines();
+		this.clearMinions();
 	}
 
-	clearHistamines() {
-		for (const histamine of this.histamines) {
-			this.scene.remove(histamine.mesh);
+	clearMinions() {
+		for (const minion of this.minions) {
+			minion.sprite.visible = false;
 		}
-		this.histamines = [];
+		this.minions = [];
 	}
 
 	setState(state) {
@@ -1425,27 +1489,34 @@ class BreakoutGame {
 				break;
 			case "ready":
 				this.setMessage(
-					`${this.stage.boss ? "Defeat the mast cell and reach the gate" : "Carry the ball to the lymph node gate"} ➜\n` +
+					`${this.stage.hint} ➜\n` +
 						(this.isGamepadConnected
-							? "Ⓐ to launch · Start to pause"
+							? "Ⓐ で スタート · Start で ひとやすみ"
 							: isTouch
-								? "Tap to launch"
-								: "Click / Space to launch\nP to pause · M to mute · Esc to exit"),
+								? "タップで スタート"
+								: "クリック / スペースで スタート\nP ひとやすみ · M おと · Esc おわる"),
 				);
 				break;
 			case "playing":
 				this.setMessage("");
 				break;
 			case "stageClear":
-				this.setMessage(`${this.stage.name} CLEAR! ✨\nTime ${formatNanoseconds(this.lastClearTime)}\nClick for ${STAGES[this.stageIndex + 1].name}`);
+				this.setMessage(
+					`${this.stage.name} クリア！ ✨\n\n${this.stage.lesson}\n\nクリックで ${STAGES[this.stageIndex + 1].name} へ`,
+				);
 				break;
 			case "complete":
+				// The three pillars come together at the end (Q08).
 				this.setMessage(
-					`ALL CLEAR! 🎉\nTime ${formatNanoseconds(this.lastClearTime)}\nTotal ${formatNanoseconds(this.totalClearTime)}\nScore ${this.score.toLocaleString()}${this.isMaxPower ? " (MAX POWER)" : ""}\nClick to play again · Esc to exit`,
+					`ぜんぶ クリア！ 🎉\n\n${this.stage.lesson}\n\n` +
+						`🧴 くすり ・ 🧼 スキンケア ・ 🏠 あっかよういん\n3つの ちからで はだを まもろう\n\n` +
+						`つるスベ ${this.score.toLocaleString()}${this.isMaxPower ? " (MAX POWER)" : ""}\n\n` +
+						`あそんで くれて ありがとう！ なんでも きいてね！\nクリックで もういちど · Esc おわる`,
 				);
 				break;
 			case "over":
-				this.setMessage(`GAME OVER\nScore ${this.score.toLocaleString()}\nClick to retry · Esc to exit`);
+				// Not a failure, just a break: play continues from this stage.
+				this.setMessage(`ひとやすみ しよう 🍵\nつるスベ ${this.score.toLocaleString()}\nクリックで この ステージから もういちど · Esc おわる`);
 				break;
 		}
 		this.updateHud();
@@ -1465,19 +1536,20 @@ class BreakoutGame {
 	}
 
 	updateHud() {
-		this.coinLabel.textContent = `🪙 ${this.coinCount}`;
+		this.coinLabel.textContent = `✨ ${this.coinCount}`;
 		this.livesLabel.textContent = "♥".repeat(Math.max(this.lives, 0));
 		this.stageLabel.textContent = `${this.stageIndex + 1}/${STAGES.length}`;
 		this.comboLabel.textContent = this.combo >= 2 ? `COMBO ×${this.combo}` : "";
-		const bossText = this.boss && this.boss.hitPoints > 0 ? `MAST CELL ${"▮".repeat(this.boss.hitPoints)}${"▯".repeat(BOSS_HIT_POINTS - this.boss.hitPoints)}` : "";
+		const { boss } = this;
+		const bossText = boss && boss.hitPoints > 0 ? `ダニ大王 ${"▮".repeat(boss.hitPoints)}${"▯".repeat(boss.maxHitPoints - boss.hitPoints)}` : "";
 		if (this.bossLabel.textContent !== bossText) {
 			this.bossLabel.textContent = bossText;
 		}
 	}
 
+	/** How many causes are left to clear (stages 1 and 2). */
 	updateProgressLabel() {
-		const ballX = this.leadBall?.position.x ?? this.paddleX;
-		const text = `➜ ${Math.round(clamp01(ballX / this.goalX) * 100)}%`;
+		const text = this.stage.boss ? "" : `のこり ${this.remainingCauses}`;
 		if (this.progressLabel.textContent !== text) {
 			this.progressLabel.textContent = text;
 		}
@@ -1486,12 +1558,11 @@ class BreakoutGame {
 	updateEffectsLabel() {
 		// MAX POWER keeps the item effects on for good, so their timers aren't shown.
 		const timedEffects = this.isMaxPower
-			? [[this.itchTime, "ITCHY"]]
+			? []
 			: [
-					[this.wideTime, ITEMS.wide.label],
-					[this.itchTime, "ITCHY"],
-					[this.guardTime, ITEMS.guard.label],
-					[this.beamTime, ITEMS.beam.label],
+					[this.wideTime, this.itemLook("wide").label],
+					[this.guardTime, this.itemLook("guard").label],
+					[this.beamTime, this.itemLook("beam").label],
 				];
 		const effects = timedEffects.filter(([time]) => time > 0).map(([time, label]) => `${label} ${Math.ceil(time)}`);
 		const text = [...(this.isMaxPower ? ["★ MAX POWER"] : []), ...effects].join(" · ");
@@ -1506,10 +1577,6 @@ class BreakoutGame {
 		ball.velocity.set(Math.sin(angle), Math.cos(angle), 0).multiplyScalar(BALL_LAUNCH_SPEED);
 		ball.airTime = 0;
 		this.guardTime = Math.max(this.guardTime, LAUNCH_GUARD_DURATION);
-		// The clear time counts from the first launch of the stage (including lost balls).
-		if (this.stageStartedAt === 0) {
-			this.stageStartedAt = performance.now();
-		}
 		this.sound.launch();
 		this.setState("playing");
 	}
@@ -1539,10 +1606,14 @@ class BreakoutGame {
 		this.updatePaddle(deltaTime);
 		this.updateBallState(deltaTime);
 		this.updateBoss(deltaTime);
-		this.updateHistamines(deltaTime);
+		this.updateMinions(deltaTime);
+		this.updateItemDrops(deltaTime);
 		this.updateBeams(deltaTime);
 		this.updateItems(deltaTime);
 		this.updateBricks(deltaTime);
+		this.updateEmbers(deltaTime);
+		this.updateMultiplying(deltaTime);
+		this.checkAllCleared();
 		this.updateLevel(deltaTime);
 		this.updateShards(deltaTime);
 		this.updateCoins(deltaTime);
@@ -1561,7 +1632,6 @@ class BreakoutGame {
 		}
 		if (this.state === "playing") {
 			this.wideTime = Math.max(this.wideTime - deltaTime, 0);
-			this.itchTime = Math.max(this.itchTime - deltaTime, 0);
 			this.guardTime = Math.max(this.guardTime - deltaTime, 0);
 			this.beamTime = Math.max(this.beamTime - deltaTime, 0);
 		}
@@ -1608,12 +1678,17 @@ class BreakoutGame {
 			this.paddleTargetX += PADDLE_KEYBOARD_SPEED * deltaTime;
 		}
 		this.paddleTargetX += this.gamepadMove * PADDLE_KEYBOARD_SPEED * deltaTime;
-		const sizeFactor = (this.wideTime > 0 ? WIDE_FACTOR : 1) * (this.itchTime > 0 ? ITCH_FACTOR : 1);
+		if (this.state === "playing") {
+			this.paddleShrink = Math.min(this.paddleShrink + PADDLE_REGROW_PER_SECOND * deltaTime, 1);
+		}
+		const sizeFactor = (this.wideTime > 0 ? WIDE_FACTOR : 1) * this.paddleShrink;
 		this.paddleWidth = THREE.MathUtils.damp(this.paddleWidth, PADDLE_WIDTH * sizeFactor, 8, deltaTime);
 
 		// The paddle stays on screen.
 		const viewLimit = this.halfViewWidth - this.paddleWidth / 2 - 0.3;
 		this.paddleTargetX = THREE.MathUtils.clamp(this.paddleTargetX, this.cameraX - viewLimit, this.cameraX + viewLimit);
+		// ...and between the walls (a wide screen shows more than the stage).
+		this.paddleTargetX = THREE.MathUtils.clamp(this.paddleTargetX, this.paddleWidth / 2, Math.max(this.levelWidth - this.paddleWidth / 2, this.paddleWidth / 2));
 		const previousX = this.paddleX;
 		this.paddleX = THREE.MathUtils.damp(this.paddleX, this.paddleTargetX, 20, deltaTime);
 		this.paddleVelocity = (this.paddleX - previousX) / Math.max(deltaTime, 1e-3);
@@ -1621,7 +1696,7 @@ class BreakoutGame {
 		this.paddle.scale.x = this.paddleWidth / PADDLE_WIDTH;
 		this.paddle.rotation.y = THREE.MathUtils.clamp(this.paddleVelocity * 0.03, -0.5, 0.5);
 		this.paddleMaterial.emissiveIntensity = THREE.MathUtils.damp(this.paddleMaterial.emissiveIntensity, 0.8, 6, deltaTime);
-		this.paddleMaterial.emissive.setHex(this.itchTime > 0 ? 0xff66dd : this.isMaxPower ? 0xffcc44 : 0x44bbff);
+		this.paddleMaterial.emissive.setHex(this.paddleShrink < 0.97 ? 0xff9966 : this.isMaxPower ? 0xffcc44 : 0x44bbff);
 
 		for (const emitter of this.beamEmitters) {
 			emitter.visible = this.beamTime > 0;
@@ -1652,7 +1727,9 @@ class BreakoutGame {
 				for (const ball of [...this.balls]) {
 					this.stepBall(ball, deltaTime);
 				}
-				if (this.state === "playing" && this.balls.length === 0) {
+				// Once the last hit is in, the stage is won, even if the ball then drops out.
+				const isBossDying = this.boss !== null && this.boss.deathTime > 0;
+				if (this.state === "playing" && this.balls.length === 0 && !isBossDying) {
 					this.loseLife();
 				}
 				break;
@@ -1675,13 +1752,10 @@ class BreakoutGame {
 			if (!this.isGhost(ball)) {
 				this.collideWithBricks(ball);
 			}
+			this.extinguishEmbersNear(ball.position.x, ball.position.y, EMBER_REACH);
 			this.collideWithBoss(ball);
 			if (ball.velocity.length() > BALL_MAX_SPEED) {
 				ball.velocity.setLength(BALL_MAX_SPEED);
-			}
-			if (!this.isGoalLocked && ball.position.x >= this.goalX) {
-				this.clearStage();
-				return;
 			}
 			if (ball.position.y < BALL_LOST_Y) {
 				this.spawnShards(ball.position, LOST_BALL_COLOR, 20, 8);
@@ -1699,14 +1773,9 @@ class BreakoutGame {
 	collideWithBounds(ball) {
 		const { position, velocity } = ball;
 		let hit = false;
-		if (position.x - BALL_RADIUS < this.leftBoundX) {
-			position.x = this.leftBoundX + BALL_RADIUS;
+		if (position.x - BALL_RADIUS < 0) {
+			position.x = BALL_RADIUS;
 			velocity.x = Math.abs(velocity.x);
-			hit = true;
-		} else if (this.isGoalLocked && position.x + BALL_RADIUS > this.goalX) {
-			position.x = this.goalX - BALL_RADIUS;
-			velocity.x = -Math.abs(velocity.x);
-			this.barrierMaterial.opacity = 0.9;
 			hit = true;
 		} else if (position.x + BALL_RADIUS > this.levelWidth) {
 			position.x = this.levelWidth - BALL_RADIUS;
@@ -1734,7 +1803,7 @@ class BreakoutGame {
 		velocity.y = Math.max(Math.abs(velocity.y), BALL_LAUNCH_SPEED * 0.8);
 		ball.airTime = 0;
 		this.guardMaterial.emissiveIntensity = 6;
-		this.spawnShards(position, new THREE.Color(ITEMS.guard.color), 10, 4);
+		this.spawnShards(position, new THREE.Color(this.itemLook("guard").color), 10, 4);
 		this.sound.guard();
 	}
 
@@ -1750,7 +1819,8 @@ class BreakoutGame {
 			return;
 		}
 		// Where the ball lands on the paddle decides the direction: right edge = far to the right.
-		const angle = THREE.MathUtils.clamp(offsetX / reach, -1, 1) * MAX_BOUNCE_ANGLE;
+		const aimedAngle = THREE.MathUtils.clamp(offsetX / reach, -1, 1) * MAX_BOUNCE_ANGLE;
+		const angle = this.assistAngle(position, aimedAngle);
 		velocity.set(Math.sin(angle) * BALL_LAUNCH_SPEED + this.paddleVelocity * PADDLE_VELOCITY_TRANSFER, Math.cos(angle) * BALL_LAUNCH_SPEED, 0);
 		position.y = paddleTop + BALL_RADIUS;
 		ball.airTime = 0;
@@ -1759,6 +1829,38 @@ class BreakoutGame {
 		this.cameraShake += 0.05;
 		this.sound.paddle();
 		this.updateHud();
+	}
+
+	/**
+	 * With only a few causes left, bends a paddle bounce part of the way towards the nearest one,
+	 * so the end of a stage doesn't drag. Walls and bricks in the way are ignored: it only leans.
+	 */
+	assistAngle(position, angle) {
+		if (this.stage.boss || this.remainingCauses > FEW_LEFT_HIGHLIGHT) {
+			return angle;
+		}
+		const targets = [...this.bricks.filter((brick) => brick.alive && brick.cause !== undefined), ...this.embers];
+		if (targets.length === 0) {
+			return angle;
+		}
+		const target = targets.reduce((best, candidate) => (Math.hypot(candidate.x - position.x, candidate.y - position.y) < Math.hypot(best.x - position.x, best.y - position.y) ? candidate : best));
+		let bestAngle = angle;
+		let bestMiss = Infinity;
+		for (let degrees = -55; degrees <= 55; degrees += 1) {
+			const candidate = THREE.MathUtils.degToRad(degrees);
+			const speedX = Math.sin(candidate) * BALL_LAUNCH_SPEED;
+			const speedY = Math.cos(candidate) * BALL_LAUNCH_SPEED;
+			const time = Math.abs(speedX) < 1e-3 ? (target.x === position.x ? speedY / GRAVITY : -1) : (target.x - position.x) / speedX;
+			if (time <= 0) {
+				continue;
+			}
+			const miss = Math.abs(position.y + speedY * time - (GRAVITY * time * time) / 2 - target.y);
+			if (miss < bestMiss) {
+				bestMiss = miss;
+				bestAngle = candidate;
+			}
+		}
+		return THREE.MathUtils.lerp(angle, bestAngle, FEW_LEFT_AIM_ASSIST);
 	}
 
 	collideWithBricks(ball) {
@@ -1817,8 +1919,10 @@ class BreakoutGame {
 	/**
 	 * @param {object} brick
 	 * @param {THREE.Color} [ballColor] - tinted with the brick color when a ball hits it
+	 * @param {{ isThick?: boolean }} [options] - isThick: hit by ointment put on thickly, which
+	 *   gets through a two-step brick at once and leaves no hidden fire
 	 */
-	hitBrick(brick, ballColor) {
+	hitBrick(brick, ballColor, { isThick = false } = {}) {
 		if (!brick.isBreakable) {
 			brick.mesh.material.emissiveIntensity = 1.5;
 			this.spawnShards(brick.mesh.position, brick.color, 4, 3);
@@ -1827,6 +1931,10 @@ class BreakoutGame {
 			return;
 		}
 
+		const isTwoStep = brick.kind === "armored";
+		if (isTwoStep && isThick) {
+			brick.hitPoints = 1;
+		}
 		brick.hitPoints -= 1;
 		this.combo += 1;
 		ballColor?.copy(brick.color);
@@ -1835,6 +1943,7 @@ class BreakoutGame {
 		const position = brick.mesh.position;
 		const isGolden = brick.kind === "golden";
 		let points;
+		let label = "";
 
 		if (brick.hitPoints > 0) {
 			points = (isGolden ? 50 : 5) * this.combo;
@@ -1845,6 +1954,8 @@ class BreakoutGame {
 				this.sound.goldenHit();
 				this.startHitStop(HIT_STOP.golden);
 			} else {
+				// The first step of a two-step care (e.g. the futon is dried; now vacuum it).
+				label = this.stage.armored.firstHit;
 				brick.mesh.material.opacity = brick.baseOpacity * 0.55;
 				this.spawnShards(position, brick.color, SHARDS_PER_BRICK / 2, 4);
 				this.sound.armor();
@@ -1854,7 +1965,10 @@ class BreakoutGame {
 		} else {
 			brick.alive = false;
 			brick.popTime = 0.0001;
-			points = isGolden ? JACKPOT_SCORE : (brick.kind === "armored" ? 20 : 10) * this.combo;
+			points = isGolden ? JACKPOT_SCORE : (isTwoStep ? 20 : 10) * this.combo;
+			if (isTwoStep) {
+				label = isThick ? "たっぷり！" : this.stage.armored.broken;
+			}
 			if (isGolden) {
 				this.hitJackpot(position);
 			} else if (brick.kind === "ice") {
@@ -1864,16 +1978,200 @@ class BreakoutGame {
 			} else {
 				this.spawnShards(brick.mesh.position, brick.color, SHARDS_PER_BRICK, 7);
 				this.sound.brick(this.combo);
-				if (Math.random() < RANDOM_DROP_CHANCE) {
-					this.spawnItem(randomItem(), brick.mesh.position);
+				if (!brick.isSpawned && Math.random() < RANDOM_DROP_CHANCE) {
+					this.spawnItem(this.randomItem(), brick.mesh.position);
 				}
+				this.leaveHiddenFire(brick, isThick);
 			}
-			this.spawnCoins(position, COINS_PER_BRICK[brick.kind] ?? 0, 4);
+			if (!brick.isSpawned) {
+				this.spawnCoins(position, COINS_PER_BRICK[brick.kind] ?? 0, 4);
+			}
 		}
 		this.score += points;
-		this.showScorePopup(position, points, isGolden && !brick.alive);
+		this.showScorePopup(position, points, { isJackpot: isGolden && !brick.alive, label });
 		this.announceComboTier();
 		this.updateHud();
+	}
+
+	/** Shows a lesson as a toast the first time it comes up in a run; later only `laterText` (if any). */
+	tellOnce(key, firstText, laterText = "") {
+		if (!this.toldLessons.has(key)) {
+			this.toldLessons.add(key);
+			this.showToast(firstText);
+		} else if (laterText !== "") {
+			this.showToast(laterText);
+		}
+	}
+
+	// ----- Stage 1: hidden fires (かくれ炎症) -----
+	/**
+	 * A fire that was put out may keep smouldering under the skin. It shows as a faint ember
+	 * that flares up again unless the ball (or ointment) passes over it once more.
+	 */
+	leaveHiddenFire(brick, isThick) {
+		const rule = this.stage.hiddenFire;
+		if (!rule || isThick || brick.isSpawned || brick.cause !== "fire" || Math.random() >= rule.chance) {
+			return;
+		}
+		const group = new THREE.Group();
+		const glow = new THREE.Sprite(
+			new THREE.SpriteMaterial({ map: this.glowTexture, color: EMBER_COLOR, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }),
+		);
+		glow.scale.setScalar(BRICK_SIZE * 1.6);
+		const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.getCauseTexture("fire"), transparent: true, opacity: 0.45, depthWrite: false }));
+		icon.scale.setScalar(BRICK_SIZE * 0.6);
+		group.add(glow, icon);
+		group.position.set(brick.x, brick.baseY, -0.2);
+		this.scene.add(group);
+		// Not armed until every ball has moved away: the hit that left it can't also put it out.
+		this.embers.push({ row: brick.row, column: brick.column, x: brick.x, y: brick.baseY, timer: rule.relightSeconds, isArmed: false, group, glow, icon });
+		this.tellOnce("hiddenFire", "なかに まだ 火が のこってる！");
+	}
+
+	removeEmber(ember) {
+		this.scene.remove(ember.group);
+		ember.glow.material.dispose();
+		ember.icon.material.dispose();
+		this.embers.splice(this.embers.indexOf(ember), 1);
+	}
+
+	clearEmbers() {
+		while (this.embers.length > 0) {
+			this.removeEmber(this.embers[0]);
+		}
+	}
+
+	/** Puts out every hidden fire within `reach` of a point: keeping on after it looks clear pays the most. */
+	extinguishEmbersNear(x, y, reach) {
+		for (const ember of [...this.embers]) {
+			if (!ember.isArmed || Math.hypot(ember.x - x, ember.y - y) > reach) {
+				continue;
+			}
+			const position = ember.group.position;
+			this.removeEmber(ember);
+			this.score += EMBER_SCORE;
+			this.spawnShards(position, EMBER_OUT_COLOR, SHARDS_PER_BRICK, 6);
+			this.ballLight.intensity = 90;
+			this.cameraShake += 0.15;
+			this.startHitStop(HIT_STOP.armored);
+			this.sound.emberOut();
+			this.showScorePopup(position, EMBER_SCORE, { label: "すぐ やめない！" });
+			this.updateHud();
+		}
+	}
+
+	updateEmbers(deltaTime) {
+		const time = performance.now() / 1000;
+		for (const ember of [...this.embers]) {
+			if (!ember.isArmed) {
+				ember.isArmed = this.balls.every((ball) => Math.hypot(ball.position.x - ember.x, ball.position.y - ember.y) > EMBER_REACH);
+			}
+			// Only embers on screen count down: nobody is sent back for one left far behind.
+			const isOnScreen = Math.abs(ember.x - this.cameraX) < this.halfViewWidth + 0.5;
+			if (this.state === "playing" && isOnScreen) {
+				ember.timer -= deltaTime;
+			}
+			// It flickers faster and faster as it is about to flare up.
+			const urgency = 1 - clamp01(ember.timer / (this.stage.hiddenFire?.relightSeconds ?? 1));
+			const flicker = 0.5 + 0.5 * Math.sin(time * (4 + urgency * 20) + ember.column);
+			ember.glow.material.opacity = 0.25 + flicker * (0.2 + urgency * 0.4);
+			ember.glow.scale.setScalar(BRICK_SIZE * (1.3 + flicker * 0.3 + urgency * 0.4));
+			ember.icon.material.opacity = 0.45 + urgency * 0.45;
+			if (ember.timer <= 0) {
+				this.relightEmber(ember);
+			}
+		}
+	}
+
+	relightEmber(ember) {
+		const isBlocked = this.balls.some((ball) => Math.hypot(ball.position.x - ember.x, ball.position.y - ember.y) < SPAWN_CLEARANCE_FROM_BALL) || this.isCellTaken(ember.row, ember.column);
+		if (isBlocked) {
+			ember.timer = 0.5;
+			return;
+		}
+		const position = ember.group.position.clone();
+		this.removeEmber(ember);
+		this.bricks.push(this.createBrick({ kind: "cause", cause: "fire", row: ember.row, column: ember.column, isSpawned: true }));
+		this.spawnShards(position, EMBER_COLOR, SHARDS_PER_BRICK, 5);
+		this.cameraShake += 0.1;
+		this.sound.relight();
+		this.tellOnce("relight", "また もえてきた！ すぐ やめないで");
+	}
+
+	// ----- Stage 2: multiplying germs -----
+	isCellTaken(row, column) {
+		const x = column + 0.5;
+		const y = BRICK_BOTTOM_Y + (ROW_COUNT - 1 - row);
+		return this.bricks.some((brick) => brick.alive && (brick.kind === "bubble" ? Math.abs(brick.x - x) < 1 && Math.abs(brick.y - y) < 1.2 : brick.row === row && brick.column === column));
+	}
+
+	/**
+	 * Germs left alone spread into a free neighbouring cell every few seconds (on screen only, capped):
+	 * usually as another germ, sometimes as inflammation (a fire) next to them.
+	 */
+	updateMultiplying(deltaTime) {
+		const rule = this.stage.multiplying;
+		if (!rule || this.state !== "playing" || this.multipliedCount >= rule.maxTotal) {
+			return;
+		}
+		this.multiplyTimer += deltaTime;
+		if (this.multiplyTimer < rule.intervalSeconds) {
+			return;
+		}
+		this.multiplyTimer = 0;
+		const parents = this.bricks
+			.filter((brick) => brick.alive && brick.cause === rule.cause && Math.abs(brick.x - this.cameraX) < this.halfViewWidth - 0.5)
+			.sort(() => Math.random() - 0.5);
+		let spawnedThisWave = 0;
+		for (const parent of parents) {
+			if (spawnedThisWave >= rule.maxPerWave || this.multipliedCount >= rule.maxTotal) {
+				break;
+			}
+			const cell = this.findFreeNeighbour(parent);
+			if (!cell) {
+				continue;
+			}
+			const isInflammation = Math.random() < rule.inflameChance;
+			const child = this.createBrick({ kind: "cause", cause: isInflammation ? "fire" : rule.cause, isSpawned: true, ...cell });
+			this.bricks.push(child);
+			spawnedThisWave += 1;
+			this.multipliedCount += 1;
+			this.spawnShards(child.mesh.position, child.color, 8, 3);
+			this.showScorePopup(child.mesh.position, 0, { label: isInflammation ? "えんしょう！" : "ふえた！" });
+			if (isInflammation) {
+				this.tellOnce("inflame", "ぶどうきゅうきんが えんしょうを おこした！");
+			}
+		}
+		if (spawnedThisWave > 0) {
+			this.sound.split();
+			this.tellOnce("multiply", "ぶどうきゅうきんが ふえた！ はやめに あらおう");
+		}
+	}
+
+	/** A random free cell next to a brick, clear of the balls. */
+	findFreeNeighbour(brick) {
+		const neighbours = [
+			[0, 1],
+			[0, -1],
+			[1, 0],
+			[-1, 0],
+		].sort(() => Math.random() - 0.5);
+		for (const [rowStep, columnStep] of neighbours) {
+			const row = brick.row + rowStep;
+			const column = brick.column + columnStep;
+			const x = column + 0.5;
+			const y = BRICK_BOTTOM_Y + (ROW_COUNT - 1 - row);
+			// Only in the rows a bounce reaches easily, so everything that appears can be cleared.
+			const isInside = row >= PLAYABLE_ROWS.top && row <= PLAYABLE_ROWS.bottom && column >= 0 && x < this.levelWidth;
+			if (!isInside || this.isCellTaken(row, column)) {
+				continue;
+			}
+			const isNearBall = this.balls.some((ball) => Math.hypot(ball.position.x - x, ball.position.y - y) < SPAWN_CLEARANCE_FROM_BALL);
+			if (!isNearBall) {
+				return { row, column };
+			}
+		}
+		return undefined;
 	}
 
 	hitJackpot(position) {
@@ -1898,15 +2196,19 @@ class BreakoutGame {
 		return { x: ((projected.x + 1) / 2) * window.innerWidth, y: ((1 - projected.y) / 2) * window.innerHeight };
 	}
 
-	/** A "+points" label that pops out of the brick and floats away; it grows with the combo. */
-	showScorePopup(position, points, isJackpot = false) {
+	/**
+	 * A "+points" label that pops out of the brick and floats away; it grows with the combo.
+	 * @param {{ isJackpot?: boolean, label?: string }} [options] - label: a short word of praise shown above the points
+	 */
+	showScorePopup(position, points, { isJackpot = false, label = "" } = {}) {
 		if (this.scorePopupCount >= MAX_SCORE_POPUPS) {
 			return;
 		}
 		const { x, y } = this.fieldToScreen(position);
 		const popup = document.createElement("div");
 		popup.className = isJackpot ? "secret-popup is-jackpot" : "secret-popup";
-		popup.textContent = `+${points.toLocaleString()}`;
+		const pointsText = points > 0 ? `+${points.toLocaleString()}` : "";
+		popup.textContent = [label, pointsText].filter((text) => text !== "").join("\n");
 		popup.style.left = `${x}px`;
 		popup.style.top = `${y}px`;
 		popup.style.setProperty("--popup-scale", String(Math.min(1 + this.combo * 0.07, 2.4)));
@@ -1960,7 +2262,7 @@ class BreakoutGame {
 			const step = Math.max((this.score - this.displayedScore) * (1 - Math.exp(-SCORE_COUNT_UP_RATE * deltaTime)), 1);
 			this.displayedScore = Math.min(this.displayedScore + step, this.score);
 		}
-		const text = `SCORE ${Math.round(this.displayedScore).toLocaleString()}`;
+		const text = `つるスベ ${Math.round(this.displayedScore).toLocaleString()}`;
 		if (this.scoreLabel.textContent !== text) {
 			this.scoreLabel.textContent = text;
 		}
@@ -2046,10 +2348,10 @@ class BreakoutGame {
 		if (this.coinCount % COINS_PER_EXTRA_LIFE === 0) {
 			if (this.lives < MAX_LIVES) {
 				this.lives += 1;
-				this.showToast(`${this.coinCount} COINS! 1UP`);
+				this.showToast(`✨${this.coinCount}こ！ 1UP`);
 			} else {
 				this.score += 1000;
-				this.showToast(`${this.coinCount} COINS! +1,000`);
+				this.showToast(`✨${this.coinCount}こ！ +1,000`);
 			}
 			this.sound.oneUp();
 		}
@@ -2077,10 +2379,9 @@ class BreakoutGame {
 		} else {
 			boss.deathTime = 0.0001;
 			this.score += 1000;
-			this.clearHistamines();
+			this.clearMinions();
 			this.sound.bossDown();
-			this.showToast("MAST CELL DOWN!");
-			this.openEpilogue();
+			this.showToast("ダニ大王を やっつけた！");
 			for (let burst = 0; burst < 5; burst++) {
 				this.spawnShards(boss.position, new THREE.Color().setHSL(0.8 + burst * 0.04, 0.9, 0.65), 40, 10);
 			}
@@ -2089,10 +2390,14 @@ class BreakoutGame {
 		this.updateHud();
 	}
 
+	/** Stages 1 and 2 are cleared once every cause is gone, hidden fires included. */
+	checkAllCleared() {
+		if (this.state === "playing" && !this.stage.boss && this.remainingCauses === 0) {
+			this.clearStage();
+		}
+	}
+
 	clearStage() {
-		this.lastClearTime = performance.now() - this.stageStartedAt;
-		this.totalClearTime += this.lastClearTime;
-		this.stageStartedAt = 0;
 		this.clearEffects();
 		while (this.balls.length > 1) {
 			this.removeBall(this.balls[this.balls.length - 1]);
@@ -2127,7 +2432,7 @@ class BreakoutGame {
 	}
 
 	celebrate() {
-		const palette = BRICK_ROW_HUES.map((hue) => new THREE.Color().setHSL(hue, 0.9, 0.65));
+		const palette = CONFETTI_HUES.map((hue) => new THREE.Color().setHSL(hue, 0.9, 0.65));
 		for (let burst = 0; burst < 8; burst++) {
 			const origin = new THREE.Vector3(this.cameraX + randomBetween(-this.halfViewWidth, this.halfViewWidth), randomBetween(VIEW_CENTER_Y, CEILING_Y), randomBetween(-1, 2));
 			this.spawnShards(origin, palette[burst % palette.length], 40, 11);
@@ -2146,71 +2451,138 @@ class BreakoutGame {
 			boss.deathTime += deltaTime;
 			const progress = clamp01(boss.deathTime / 0.6);
 			this.bossGroup.scale.setScalar(1 + progress * 0.6);
-			this.bossShellMaterial.opacity = 0.35 * (1 - progress);
+			this.bossShellMaterial.opacity = 0.8 * (1 - progress);
 			this.bossGroup.visible = progress < 1;
-			this.barrierMaterial.opacity = 0.4 * (1 - progress);
+			if (boss.deathTime >= BOSS_DEATH_SECONDS && this.state === "playing") {
+				this.clearStage();
+			}
 			return;
 		}
 
-		boss.position.y = BOSS_BASE_Y + Math.sin(this.stageTime * BOSS_BOB_SPEED) * BOSS_BOB_AMPLITUDE;
+		// It wanders a little around the top center.
+		boss.position.set(this.levelWidth / 2 + Math.sin(this.stageTime * BOSS_SWAY_SPEED) * BOSS_SWAY_X, BOSS_BASE_Y + Math.sin(this.stageTime * 1.3) * BOSS_BOB_Y, 0);
 		boss.hitCooldown = Math.max(boss.hitCooldown - deltaTime, 0);
 		boss.flash = Math.max(boss.flash - deltaTime * 4, 0);
 		this.bossGroup.position.copy(boss.position);
-		this.bossGroup.rotation.set(Math.sin(time * 0.7) * 0.3, time * 0.5, 0);
-		this.bossGranules.rotation.y = -time * 1.3;
-		const pulse = 1 + Math.sin(time * 3) * 0.03 + boss.flash * 0.12;
+		// Seen from above, as under a microscope: it only tilts a little, so it keeps its mite shape.
+		this.bossGroup.rotation.set(Math.sin(time * 0.7) * 0.08, Math.sin(time * 0.5) * 0.12, Math.sin(time * 0.9) * 0.1);
+		for (const leg of this.bossLegs) {
+			const { side, phase, baseAngle } = leg.userData;
+			leg.rotation.z = baseAngle + side * Math.sin(time * 7 + phase) * 0.18;
+		}
+		const pulse = 1 + Math.sin(time * 3) * 0.02 + boss.flash * 0.12;
 		this.bossGroup.scale.setScalar(pulse);
-		this.bossShellMaterial.emissiveIntensity = 0.4 + boss.flash * 3;
-		this.barrierMaterial.opacity = THREE.MathUtils.damp(this.barrierMaterial.opacity, 0.35 + Math.sin(time * 4) * 0.08, 5, deltaTime);
+		this.bossShellMaterial.emissiveIntensity = BOSS_GLOW + boss.flash * 3;
+		this.bossShellMaterial.opacity = boss.hitCooldown > 0 && Math.floor(boss.hitCooldown * 12) % 2 === 0 ? 0.35 : 0.8;
 
-		// It only degranulates while it's on screen and the ball is in play.
-		const isOnScreen = Math.abs(boss.position.x - this.cameraX) < this.halfViewWidth + 1;
-		if (this.state === "playing" && isOnScreen) {
-			boss.releaseTimer -= deltaTime;
-			if (boss.releaseTimer <= 0) {
-				boss.releaseTimer = HISTAMINE_INTERVAL * randomBetween(0.7, 1.2);
-				this.releaseHistamine();
+		if (this.state === "playing") {
+			boss.spawnTimer -= deltaTime;
+			if (boss.spawnTimer <= 0) {
+				const weakness = 1 - boss.hitPoints / boss.maxHitPoints;
+				boss.spawnTimer = THREE.MathUtils.lerp(MINION_INTERVAL.full, MINION_INTERVAL.weak, weakness) * randomBetween(0.8, 1.2);
+				this.scatterMinion();
 			}
 		}
 	}
 
-	releaseHistamine() {
-		const mesh = new THREE.Mesh(this.histamineGeometry, this.histamineMaterial);
-		mesh.position.copy(this.boss.position);
-		mesh.position.y -= BOSS_RADIUS * 0.8;
-		this.scene.add(mesh);
-		// Aimed roughly at the paddle so it has to be dodged.
-		const towardsPaddle = THREE.MathUtils.clamp((this.paddleX - mesh.position.x) * 0.6, -6, 6);
-		this.histamines.push({ mesh, velocity: new THREE.Vector3(towardsPaddle + randomBetween(-1.5, 1.5), randomBetween(1, 3), 0) });
-		this.bossShellMaterial.emissiveIntensity = 1.5;
-		this.sound.histamine();
+	/** The mite king throws out a little mite, which drifts down towards the bar. */
+	scatterMinion() {
+		const sprite = this.minionPool.find((candidate) => !candidate.visible);
+		if (!sprite) {
+			return;
+		}
+		const { boss } = this;
+		const position = new THREE.Vector3(boss.position.x + randomBetween(-1.2, 1.2), boss.position.y - 1.4, 0.3);
+		const velocity = new THREE.Vector3(randomBetween(-3, 3), randomBetween(0.5, 2.5), 0);
+		sprite.visible = true;
+		sprite.position.copy(position);
+		this.minions.push({ sprite, position, velocity, age: 0 });
+		this.bossShellMaterial.emissiveIntensity = 1;
+		this.sound.scatter();
 	}
 
-	updateHistamines(deltaTime) {
+	removeMinion(minion) {
+		minion.sprite.visible = false;
+		this.minions.splice(this.minions.indexOf(minion), 1);
+	}
+
+	/** A little mite sucked up by a vacuum (or blown away by fresh air). */
+	captureMinion(minion) {
+		this.removeMinion(minion);
+		this.score += MINION_SCORE;
+		this.spawnShards(minion.position, new THREE.Color(0xe9cfa0), 8, 4);
+		this.sound.suck();
+		this.showScorePopup(minion.position, MINION_SCORE);
+		this.tellOnce("suction", "ちかくの ダニも すいこむよ！");
+		this.updateHud();
+	}
+
+	updateMinions(deltaTime) {
 		const paddleTop = PADDLE_Y + PADDLE_HEIGHT / 2;
-		this.histamines = this.histamines.filter((histamine) => {
-			histamine.velocity.y -= HISTAMINE_GRAVITY * deltaTime;
-			histamine.mesh.position.addScaledVector(histamine.velocity, deltaTime);
-			const { x, y } = histamine.mesh.position;
-			const hitsPaddle = y - HISTAMINE_RADIUS <= paddleTop && y + HISTAMINE_RADIUS >= PADDLE_Y - PADDLE_HEIGHT / 2 && Math.abs(x - this.paddleX) <= this.paddleWidth / 2 + HISTAMINE_RADIUS;
+		for (const minion of [...this.minions]) {
+			const { position, velocity } = minion;
+			minion.age += deltaTime;
+			velocity.y = Math.max(velocity.y - MINION_GRAVITY * deltaTime, -4);
+			velocity.x *= Math.exp(-0.8 * deltaTime);
+
+			// The vacuum sucks in the ones that come inside its ring; they don't have to touch it.
+			// Once inside, a mite is caught for sure: it spirals into the vacuum (the ring is a promise).
+			if (minion.vacuum && !this.balls.includes(minion.vacuum)) {
+				minion.vacuum = undefined;
+			}
+			if (!minion.vacuum && this.state === "playing") {
+				minion.vacuum = this.balls.find((ball) => ball.position.distanceTo(position) < SUCTION_RADIUS);
+			}
+			if (minion.vacuum) {
+				position.lerp(minion.vacuum.position, 1 - Math.exp(-SUCTION_PULL * deltaTime));
+				if (minion.vacuum.position.distanceTo(position) < BALL_RADIUS + 0.3) {
+					this.captureMinion(minion);
+				} else {
+					minion.sprite.position.copy(position);
+					minion.sprite.scale.setScalar(MINION_SIZE * Math.min(minion.vacuum.position.distanceTo(position) / SUCTION_RADIUS + 0.3, 1));
+				}
+				continue;
+			}
+			position.addScaledVector(velocity, deltaTime);
+			position.x = THREE.MathUtils.clamp(position.x, 0.3, this.levelWidth - 0.3);
+
+			const hitsPaddle = position.y - MINION_SIZE * 0.3 <= paddleTop && position.y >= PADDLE_Y - PADDLE_HEIGHT && Math.abs(position.x - this.paddleX) <= this.paddleWidth / 2 + MINION_SIZE * 0.3;
 			if (hitsPaddle) {
-				this.itchTime = ITCH_DURATION;
-				this.cameraShake += 0.2;
-				this.spawnShards(histamine.mesh.position, new THREE.Color(0xff66dd), 16, 5);
+				this.removeMinion(minion);
+				this.paddleShrink = Math.max(this.paddleShrink * MINION_SHRINK, MIN_PADDLE_SHRINK);
+				this.cameraShake += 0.15;
+				this.spawnShards(position, new THREE.Color(0xff9966), 12, 4);
 				this.sound.itch();
-				this.showToast("ITCHY!");
+				this.tellOnce("minionHit", "ダニが あたると バーが みじかく なるよ");
+				continue;
 			}
-			if (hitsPaddle || y < BALL_LOST_Y) {
-				this.scene.remove(histamine.mesh);
-				return false;
+			if (position.y < BALL_LOST_Y) {
+				this.removeMinion(minion);
+				continue;
 			}
-			return true;
-		});
+			minion.sprite.position.copy(position);
+			// Little legs scurrying: a quick squash and stretch.
+			const scurry = Math.sin(minion.age * 18) * 0.08;
+			minion.sprite.scale.set(MINION_SIZE * (1 + scurry), MINION_SIZE * (1 - scurry), 1);
+		}
+	}
+
+	/** Stage 3: now and then an item falls from the top. */
+	updateItemDrops(deltaTime) {
+		const { boss } = this;
+		if (!boss || boss.hitPoints <= 0 || this.state !== "playing") {
+			return;
+		}
+		this.itemDropTimer -= deltaTime;
+		if (this.itemDropTimer <= 0) {
+			this.itemDropTimer = randomBetween(...this.stage.boss.itemIntervalSeconds);
+			this.spawnItem(this.randomItem(), new THREE.Vector3(randomBetween(2, this.levelWidth - 2), CEILING_Y - 0.6, 0));
+		}
 	}
 
 	// ----- Items -----
 	spawnItem(type, origin) {
-		const definition = ITEMS[type];
+		const definition = this.itemLook(type);
 		const color = new THREE.Color(definition.color);
 		const group = new THREE.Group();
 
@@ -2219,7 +2591,7 @@ class BreakoutGame {
 		);
 		glow.scale.setScalar(ITEM_RADIUS * 4);
 		const icon = new THREE.Sprite(
-			new THREE.SpriteMaterial({ map: this.iconTextures.get(definition.icon), color: color.clone().multiplyScalar(1.5), transparent: true, depthWrite: false }),
+			new THREE.SpriteMaterial({ map: this.getEmojiTexture(definition.emoji), transparent: true, depthWrite: false }),
 		);
 		icon.scale.setScalar(ITEM_RADIUS * 1.9);
 		icon.renderOrder = 1;
@@ -2254,7 +2626,7 @@ class BreakoutGame {
 			const caught = y - ITEM_RADIUS <= paddleTop && y + ITEM_RADIUS >= PADDLE_Y - PADDLE_HEIGHT / 2 && Math.abs(x - this.paddleX) <= this.paddleWidth / 2 + ITEM_RADIUS;
 			if (caught) {
 				this.applyItem(item.type);
-				this.spawnShards(item.group.position, new THREE.Color(ITEMS[item.type].color), 24, 6);
+				this.spawnShards(item.group.position, new THREE.Color(this.itemLook(item.type).color), 24, 6);
 				this.disposeItem(item);
 				return false;
 			}
@@ -2268,7 +2640,7 @@ class BreakoutGame {
 
 	applyItem(type) {
 		this.sound.pickup();
-		this.showToast(ITEMS[type].label);
+		this.showToast(this.itemLook(type).label);
 		this.paddleMaterial.emissiveIntensity = 4;
 		switch (type) {
 			case "multiBall":
@@ -2284,7 +2656,7 @@ class BreakoutGame {
 				break;
 			case "wide":
 				this.wideTime = WIDE_DURATION;
-				this.itchTime = 0;
+				this.paddleShrink = 1;
 				break;
 			case "guard":
 				this.guardTime = GUARD_DURATION;
@@ -2306,11 +2678,10 @@ class BreakoutGame {
 		}
 		this.beamCooldown = BEAM_COOLDOWN;
 		for (const emitter of this.beamEmitters) {
-			const antibody = this.createAntibody();
-			antibody.position.set(emitter.position.x, emitter.position.y + ANTIBODY_STEM_LENGTH, 0);
-			antibody.rotation.y = Math.random() * Math.PI;
-			this.scene.add(antibody);
-			this.beams.push({ mesh: antibody });
+			const ointment = new THREE.Mesh(this.ointmentGeometry, this.beamMaterial);
+			ointment.position.set(emitter.position.x, emitter.position.y + OINTMENT_LENGTH, 0);
+			this.scene.add(ointment);
+			this.beams.push({ mesh: ointment, age: 0 });
 		}
 		this.sound.beam();
 	}
@@ -2319,17 +2690,26 @@ class BreakoutGame {
 		this.beams = this.beams.filter((beam) => {
 			const position = beam.mesh.position;
 			position.y += BEAM_SPEED * deltaTime;
-			beam.mesh.rotation.y += ANTIBODY_SPIN_SPEED * deltaTime;
-			const tipY = position.y + ANTIBODY_TOP;
+			// Wobbles like a soft blob as it flies.
+			beam.age += deltaTime;
+			beam.mesh.scale.set(1 + Math.sin(beam.age * 30) * 0.12, 1 - Math.sin(beam.age * 30) * 0.1, 1);
+			const tipY = position.y + OINTMENT_TOP;
+			this.extinguishEmbersNear(position.x, tipY, OINTMENT_HALF_WIDTH + 0.4);
+			for (const minion of [...this.minions]) {
+				if (Math.hypot(minion.position.x - position.x, minion.position.y - position.y) < MINION_SIZE * 0.6 + OINTMENT_RADIUS) {
+					this.captureMinion(minion);
+				}
+			}
 			const target = this.bricks.find(
 				(brick) =>
 					brick.alive &&
-					Math.abs(position.x - brick.x) <= brick.halfSize + ANTIBODY_HALF_WIDTH * 0.5 &&
+					Math.abs(position.x - brick.x) <= brick.halfSize + OINTMENT_HALF_WIDTH * 0.5 &&
 					tipY >= brick.y - brick.halfSize &&
 					position.y <= brick.y + brick.halfSize,
 			);
 			if (target) {
-				this.hitBrick(target);
+				// Ointment put on thickly reaches all the way in: no hidden fire is left behind.
+				this.hitBrick(target, undefined, { isThick: true });
 			}
 			const { boss } = this;
 			const hitsBoss = !target && boss !== null && boss.hitPoints > 0 && Math.hypot(position.x - boss.position.x, tipY - boss.position.y) < BOSS_RADIUS;
@@ -2337,7 +2717,7 @@ class BreakoutGame {
 				this.damageBoss();
 			}
 			if (target || hitsBoss || tipY > CEILING_Y) {
-				this.spawnShards(new THREE.Vector3(position.x, Math.min(tipY, CEILING_Y), 0), new THREE.Color(ITEMS.beam.color), 6, 4);
+				this.spawnShards(new THREE.Vector3(position.x, Math.min(tipY, CEILING_Y), 0), this.beamMaterial.color, 6, 4);
 				this.scene.remove(beam.mesh);
 				return false;
 			}
@@ -2416,10 +2796,13 @@ class BreakoutGame {
 
 	updateBricks(deltaTime) {
 		const time = performance.now() / 1000;
+		// The last few causes pulse, so nobody has to hunt for them.
+		const isFewLeft = !this.stage.boss && this.state === "playing" && this.remainingCauses <= FEW_LEFT_HIGHLIGHT;
+		const fewLeftPulse = isFewLeft ? 1 + Math.abs(Math.sin(time * 5)) * 0.25 : 1;
 		const visibleReach = this.halfViewWidth + 3;
 		for (const brick of this.bricks) {
-			if (brick.kind === "redCell") {
-				brick.y = brick.baseY + Math.sin(this.stageTime * RED_CELL_BOB_SPEED + brick.bobPhase) * RED_CELL_BOB_AMPLITUDE;
+			if (brick.kind === "bubble") {
+				brick.y = brick.baseY + Math.sin(this.stageTime * BUBBLE_BOB_SPEED + brick.bobPhase) * BUBBLE_BOB_AMPLITUDE;
 				brick.mesh.position.y = brick.y;
 			}
 			// Bricks far off screen keep their state; there's no need to animate them.
@@ -2428,11 +2811,13 @@ class BreakoutGame {
 			}
 			const material = brick.mesh.material;
 			if (brick.alive) {
-				const appear = this.state === "intro" ? easeOutBack(clamp01((this.stateTime - brick.introDelay) / 0.45)) : 1;
+				const introAppear = this.state === "intro" ? easeOutBack(clamp01((this.stateTime - brick.introDelay) / 0.45)) : 1;
+				brick.spawnAge = Math.min(brick.spawnAge + deltaTime, SPAWN_POP_DURATION);
+				const appear = introAppear * easeOutBack(brick.spawnAge / SPAWN_POP_DURATION) * (brick.cause !== undefined ? fewLeftPulse : 1);
 				brick.mesh.scale.setScalar(Math.max(appear, 0.001));
 				brick.mesh.position.z = Math.sin(time * 1.5 + brick.x * 0.6 + brick.baseY * 0.4) * 0.08;
-				if (brick.kind === "redCell") {
-					// Tumbling a little shows off the dimple.
+				if (brick.kind === "bubble") {
+					// Turning slowly makes the rainbow film shimmer.
 					brick.mesh.rotation.set(0.5 + Math.sin(time * 0.9 + brick.bobPhase) * 0.3, Math.sin(time * 1.2 + brick.bobPhase) * 0.7, 0);
 				} else {
 					brick.mesh.rotation.x = Math.sin(time + brick.x) * 0.05;
@@ -2440,12 +2825,12 @@ class BreakoutGame {
 				if (brick.icon) {
 					brick.icon.rotation.z = Math.sin(time * 2 + brick.x) * 0.15;
 				}
-				// Golden bricks twinkle, so they stand out from the yellow allergen rows.
+				// Golden bricks twinkle, so they stand out from the yellow germ bricks.
 				if (brick.kind === "golden" && Math.random() < deltaTime * 4) {
 					this.spawnShards(brick.mesh.position, GOLDEN_SPARKLE_COLOR, 1, 1.5);
 				}
 				const restingGlow =
-					{ tissue: 0.15, redCell: 0.12, ice: 0.2, golden: 0.6 + Math.sin(time * 6 + brick.x) * 0.3 }[brick.kind] ??
+					{ scenery: 0.15, bubble: 0.12, ice: 0.2, golden: 0.6 + Math.sin(time * 6 + brick.x) * 0.3 }[brick.kind] ??
 					(brick.kind === "armored" && brick.hitPoints === brick.maxHitPoints ? 0.3 : 0.12);
 				material.emissiveIntensity = THREE.MathUtils.damp(material.emissiveIntensity, restingGlow, 5, deltaTime);
 			} else if (brick.popTime > 0) {
@@ -2471,15 +2856,7 @@ class BreakoutGame {
 	updateLevel(deltaTime) {
 		const time = performance.now() / 1000;
 		this.wallMaterial.emissiveIntensity = THREE.MathUtils.damp(this.wallMaterial.emissiveIntensity, 1.6, 6, deltaTime);
-		this.startWallMaterial.emissiveIntensity = this.wallMaterial.emissiveIntensity;
-		if (this.leftBoundX < 0 && this.startWall.visible) {
-			this.startWallMaterial.opacity = Math.max(this.startWallMaterial.opacity - START_WALL_FADE_SPEED * deltaTime, 0);
-			this.startWall.visible = this.startWallMaterial.opacity > 0;
-		}
-		this.gateRing.rotation.z = time * 0.8;
-		this.gateRing.scale.setScalar(1 + Math.sin(time * 2) * 0.04);
-		this.gateBeamMaterial.opacity = this.isGoalLocked ? 0.08 : 0.25 + Math.sin(time * 5) * 0.1;
-		this.barrier.visible = this.boss !== null && this.barrierMaterial.opacity > 0.01;
+		this.suctionMaterial.rotation = -time * 2.5;
 	}
 
 	updateBallVisuals(deltaTime) {
@@ -2488,7 +2865,7 @@ class BreakoutGame {
 		for (const ball of this.balls) {
 			ball.group.visible = visible;
 			ball.group.position.copy(ball.position);
-			ball.photoSprite.material.rotation = ball.spin;
+			ball.photoSprite.material.rotation = Math.sin(ball.spin) * BALL_PICTURE_WOBBLE;
 			ball.photoSprite.material.opacity = this.isGhost(ball) ? 0.35 + Math.sin(performance.now() / 80) * 0.15 : 1;
 			ball.shell.rotation.set(ball.spin * 0.3, ball.spin, 0);
 			ball.color.lerp(BASE_BALL_COLOR, 1 - Math.exp(-2 * deltaTime));
@@ -2497,7 +2874,7 @@ class BreakoutGame {
 			ball.history.unshift(ball.position.clone());
 			ball.history.length = Math.min(ball.history.length, (TRAIL_LENGTH + 1) * 2);
 			ball.trail.forEach((mesh, index) => {
-				// Skip the newest positions so the trail doesn't cover the photo inside the ball.
+				// Skip the newest positions so the trail doesn't cover the picture inside the ball.
 				const position = ball.history[(index + 1) * 2];
 				mesh.visible = showTrail && position !== undefined;
 				if (mesh.visible) {
@@ -2555,8 +2932,7 @@ class BreakoutGame {
 				this.pmremGenerator?.dispose();
 				this.renderer.dispose();
 			}
-			this.epilogueTexture?.dispose();
-			for (const texture of [...(this.iconTextures?.values() ?? []), ...this.emojiTextures.values()]) {
+			for (const texture of this.faceTextures.values()) {
 				texture.dispose();
 			}
 			this.sound.dispose();
@@ -2569,14 +2945,11 @@ class BreakoutGame {
 	disposeScene() {
 		// Shared resources may not be in the scene when nothing uses them right now.
 		for (const resource of [
-			this.antibodyStemGeometry,
-			this.antibodyArmGeometry,
-			this.antibodyTipGeometry,
+			this.ointmentGeometry,
 			this.beamMaterial,
-			this.antibodyTipMaterial,
-			this.histamineGeometry,
-			this.histamineMaterial,
-			this.redCellGeometry,
+			this.minionMaterial,
+			this.suctionMaterial,
+			this.bubbleGeometry,
 			this.brickIconGeometry,
 		]) {
 			resource?.dispose();
@@ -2592,7 +2965,7 @@ class BreakoutGame {
 }
 
 /**
- * Starts the hidden side-scrolling breakout game on top of the page.
+ * Starts the hidden breakout game on top of the page.
  * Resolves when the player closes the game.
  *
  * @param {{ photo: HTMLImageElement, onStart?: () => void, onProgress?: (fraction: number) => void }} options
