@@ -30,7 +30,9 @@
 		{ url: "./secret/three/addons/tsl/display/BloomNode.js", bytes: 17230 },
 		{ url: "./secret/three/addons/environments/RoomEnvironment.js", bytes: 4960 },
 	];
-	const DOWNLOAD_SHARE = 0.75;
+	// The loading bar: 0–40% downloads the files, 40–45% imports the game. The game reports
+	// the rest itself (45–50% set up, 50–75% shaders, 75–100% the first frame); see STARTUP_PROGRESS in breakout.js.
+	const DOWNLOAD_SHARE = 0.4;
 	const IMPORT_SHARE = 0.05;
 	const HEARTBEAT_MIN_DELAY_MS = 10000;
 	const HEARTBEAT_MAX_DELAY_MS = 30000;
@@ -136,7 +138,7 @@
 			await nextFrame();
 			await startBreakout({
 				photo,
-				onProgress: (fraction) => loader.setProgress(DOWNLOAD_SHARE + IMPORT_SHARE + fraction * (1 - DOWNLOAD_SHARE - IMPORT_SHARE), "Starting"),
+				onProgress: (fraction) => loader.setProgress(fraction, "Starting"),
 				onStart: () => {
 					loader.remove();
 					photo.classList.remove("secret-charging");

@@ -173,6 +173,14 @@ const INTRO_DURATION = 1.1;
 const BRICK_POP_DURATION = 0.18;
 const TOAST_DURATION_MS = 1400;
 
+// Where the loading bar (drawn by secret.js, which uses 0–45% to download and import the game)
+// stands after each startup step. Compiling the shaders and drawing the first frame (which builds
+// the bloom) are the slow parts, so they get most of the bar.
+const STARTUP_PROGRESS = { overlay: 0.46, renderer: 0.48, prepared: 0.5, compiled: 0.75, submitted: 0.8, done: 1 };
+// The first frame is one job on the GPU and can't report how far it got: while waiting for it,
+// the bar creeps on with the elapsed time (never quite reaching the end), so it doesn't look stuck.
+const FIRST_FRAME_CREEP = { until: 0.98, seconds: 1.5, intervalMs: 50 };
+
 const STYLESHEET_URL = new URL("./breakout.css", import.meta.url).href;
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 const EMOJI_FONT = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
@@ -290,7 +298,7 @@ class BreakoutGame {
 	/**
 	 * @param {HTMLImageElement} photo
 	 * @param {() => void} onStart - called when the game becomes visible
-	 * @param {(fraction: number) => void} onProgress - startup progress (0–1)
+	 * @param {(fraction: number) => void} onProgress - startup progress: the position on the whole loading bar (see STARTUP_PROGRESS)
 	 */
 	constructor(photo, onStart, onProgress) {
 		this.photo = photo;
@@ -412,7 +420,7 @@ class BreakoutGame {
 		const photoRect = this.photo.getBoundingClientRect();
 		this.stylesheet = await loadStylesheet(STYLESHEET_URL);
 		this.createOverlay();
-		this.onProgress(0.1);
+		this.onProgress(STARTUP_PROGRESS.overlay);
 
 		try {
 			await this.createRenderer();
@@ -423,12 +431,12 @@ class BreakoutGame {
 			setTimeout(() => this.close(), 2500);
 			return this.closed;
 		}
-		this.onProgress(0.35);
+		this.onProgress(STARTUP_PROGRESS.renderer);
 		await nextFrame();
 
 		this.createScene();
 		this.buildStage();
-		this.onProgress(0.5);
+		this.onProgress(STARTUP_PROGRESS.prepared);
 		await nextFrame();
 
 		// Compile shaders and warm up the post-processing while the overlay is still invisible,
@@ -437,13 +445,13 @@ class BreakoutGame {
 		const isBossVisible = this.bossGroup.visible;
 		this.bossGroup.visible = true;
 		this.minionPool[0].visible = true;
-		await this.renderer.compileAsync(this.scene, this.camera);
+		await this.compileScene((fraction) => this.onProgress(THREE.MathUtils.lerp(STARTUP_PROGRESS.prepared, STARTUP_PROGRESS.compiled, fraction)));
 		this.bossGroup.visible = isBossVisible;
 		this.minionPool[0].visible = false;
-		this.onProgress(0.85);
+		this.onProgress(STARTUP_PROGRESS.compiled);
 		await nextFrame();
-		this.pipeline.render();
-		this.onProgress(1);
+		await this.renderFirstFrame();
+		this.onProgress(STARTUP_PROGRESS.done);
 		await nextFrame();
 
 		this.ballIntroFrom.copy(this.screenToField(photoRect.left + photoRect.width / 2, photoRect.top + photoRect.height / 2));
@@ -455,6 +463,47 @@ class BreakoutGame {
 		this.lastFrameTime = performance.now();
 		this.renderer.setAnimationLoop(() => this.tick());
 		return this.closed;
+	}
+
+	/**
+	 * Compiles the shaders of the scene, reporting the share of pipelines done (0–1).
+	 * They are compiled for the scene pass's render target, as PassNode.compileAsync() does: the
+	 * scene is drawn there (for the bloom), not onto the canvas, and pipelines made for the canvas
+	 * would all be built again on the first frame. Unlike PassNode.compileAsync(), this reports progress.
+	 * @param {(fraction: number) => void} onFraction
+	 */
+	async compileScene(onFraction) {
+		const { renderer, scenePass } = this;
+		const previousTarget = renderer.getRenderTarget();
+		scenePass.renderTarget.samples = scenePass.options.samples ?? renderer.samples;
+		const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+		scenePass.setSize(size.width, size.height);
+		renderer.setRenderTarget(scenePass.renderTarget);
+		try {
+			await renderer.compileAsync(this.scene, this.camera, null, (event) => onFraction(event.total > 0 ? event.loaded / event.total : 1));
+		} finally {
+			renderer.setRenderTarget(previousTarget);
+		}
+	}
+
+	/** Draws the first frame, which builds the bloom passes, and waits until the GPU has finished it. */
+	async renderFirstFrame() {
+		this.pipeline.render();
+		this.onProgress(STARTUP_PROGRESS.submitted);
+		const device = this.renderer.backend.device; // only the WebGPU backend has one
+		if (!device) {
+			return;
+		}
+		const startedAt = performance.now();
+		const creep = setInterval(() => {
+			const elapsed = (performance.now() - startedAt) / 1000;
+			this.onProgress(THREE.MathUtils.lerp(STARTUP_PROGRESS.submitted, FIRST_FRAME_CREEP.until, 1 - Math.exp(-elapsed / FIRST_FRAME_CREEP.seconds)));
+		}, FIRST_FRAME_CREEP.intervalMs);
+		try {
+			await device.queue.onSubmittedWorkDone();
+		} finally {
+			clearInterval(creep);
+		}
 	}
 
 	showOverlay() {
@@ -1090,8 +1139,8 @@ class BreakoutGame {
 
 	createPipeline() {
 		this.pipeline = new THREE.RenderPipeline(this.renderer);
-		const scenePass = pass(this.scene, this.camera);
-		const sceneColor = scenePass.getTextureNode("output");
+		this.scenePass = pass(this.scene, this.camera);
+		const sceneColor = this.scenePass.getTextureNode("output");
 		const bloomColor = bloom(sceneColor, 0.9, 0.35, 0.3);
 		// The canvas stays transparent so the page shows through. The scene pass holds
 		// premultiplied colors, so un-premultiply before tone mapping / sRGB conversion
